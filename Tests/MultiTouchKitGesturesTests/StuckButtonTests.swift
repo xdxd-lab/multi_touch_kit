@@ -66,13 +66,15 @@ final class RecordingOutput: GestureOutput, @unchecked Sendable {
         let output = RecordingOutput()
         var config = GestureController.Configuration()
         config.excludedBundleIDs = exclude
-        let c = GestureController(configuration: config, queue: queue, output: output)
-        c.displayID = CGMainDisplayID()
+        let c = GestureController(configuration: config, queue: queue, output: output) { _, x, y in
+            CGPoint(x: x * 1000, y: y * 1000)
+        }
+        c.displayID = 1 // 合成顯示器 ID，保留 displayID 為 nil 時的取消路徑
         return (c, output)
     }
 
-    /// 一指拖曳到按住狀態（0.2 秒、往右 100 個正規化 0.001 單位 × 次數）
-    func startDrag(_ c: GestureController) {
+    /// 在 232 ms 內向右移動 145 點，跨過正式拖曳門檻。
+    func startDrag(_ c: GestureController, output: RecordingOutput) throws {
         var seq: UInt64 = 0
         let t0 = MultiTouchClock.now()
         for i in 0..<30 {
@@ -82,12 +84,12 @@ final class RecordingOutput: GestureOutput, @unchecked Sendable {
             let touch = Touch(id: 1, contactID: 0, phase: phase, x: x, y: 0.5, rawX: Int(x * 9600), rawY: 4800)
             queue.sync { c.handle(TouchFrame(deviceID: 1, sequence: seq, timestamp: t0 + UInt64(i) * 8_000_000, scanTime: nil, touches: [touch])) }
         }
+        try #require(output.state.pressed.contains(.left))
     }
 
-    @Test func shutdownReleasesHeldButtonAndIgnoresLaterFrames() {
+    @Test func shutdownReleasesHeldButtonAndIgnoresLaterFrames() throws {
         let (c, out) = makeController()
-        startDrag(c)
-        #expect(out.buttonHeld)
+        try startDrag(c, output: out)
         queue.sync { c.shutdown() }
         #expect(!out.buttonHeld)
         #expect(out.events.last.map { if case .mouseUp(.left, _, _) = $0 { true } else { false } } == true)
@@ -97,28 +99,27 @@ final class RecordingOutput: GestureOutput, @unchecked Sendable {
         #expect(out.events.count == count)
     }
 
-    @Test func deviceRemovalCancelReleasesButton() {
+    @Test func deviceRemovalCancelReleasesButton() throws {
         let (c, out) = makeController()
-        startDrag(c)
+        try startDrag(c, output: out)
         queue.sync { c.cancel(reason: "裝置移除") }
         #expect(!out.buttonHeld)
     }
 
     /// 拖曳中觸控螢幕的顯示器消失（mtk-server 把 displayID 設為 nil）：之後手指離開的 mouseUp 無法換算座標，
     /// 不在這時放開的話系統會一直認為左鍵按住
-    @Test func losingDisplayReleasesButton() {
+    @Test func losingDisplayReleasesButton() throws {
         let (c, out) = makeController()
-        startDrag(c)
-        #expect(out.buttonHeld)
+        try startDrag(c, output: out)
         c.displayID = nil
         let touch = Touch(id: 1, contactID: 0, phase: .ended, x: 0.5, y: 0.5, rawX: 0, rawY: 0)
         queue.sync { c.handle(TouchFrame(deviceID: 1, sequence: 99, timestamp: MultiTouchClock.now(), scanTime: nil, touches: [touch])) }
         #expect(!out.buttonHeld)
     }
 
-    @Test func watchdogReleasesWhenReportsStop() {
+    @Test func watchdogReleasesWhenReportsStop() throws {
         let (c, out) = makeController()
-        startDrag(c)
+        try startDrag(c, output: out)
         let now = Double(MultiTouchClock.now()) / 1e9
         queue.sync { c.checkWatchdog(now: now + 1) }
         #expect(out.buttonHeld)                      // 1 秒還在容許範圍
@@ -133,9 +134,9 @@ final class RecordingOutput: GestureOutput, @unchecked Sendable {
         #expect(out.releaseCalls == 0)
     }
 
-    @Test func switchingToExcludedAppReleasesButton() {
+    @Test func switchingToExcludedAppReleasesButton() throws {
         let (c, out) = makeController(exclude: ["com.example.game"])
-        startDrag(c)
+        try startDrag(c, output: out)
         queue.sync { c.frontmostChanged(to: "com.example.other") }
         #expect(out.buttonHeld)
         queue.sync { c.frontmostChanged(to: "com.example.game") }
