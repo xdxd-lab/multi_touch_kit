@@ -26,7 +26,7 @@ scripts/backup-local-state.sh            # 產生 ~/MultiTouchKit-local-state-<�
 scripts/backup-local-state.sh --list     # 只列出會收錄的檔案
 ```
 
-收錄第 1 節標為「備份」的項目，並附 `MANIFEST.txt`（來源路徑、大小、SHA-256、機器與 macOS 版本）。
+收錄第 1 節標為「備份」的項目，並附 `MANIFEST.txt`（相對路徑、SHA-256、機器與 macOS 版本）。雜湊用來檢查檔案完整性。請使用自己建立或來自可信來源的備份。
 zip 不進 repo；可存在外接硬碟，或上傳到 GitHub 的**草稿 Release**（只有 repo 擁有者登入後看得到）。
 
 ## 3. 新機：還原
@@ -39,7 +39,7 @@ zip 不進 repo；可存在外接硬碟，或上傳到 GitHub 的**草稿 Releas
    cd MultiTouchKit
    swift build && scripts/test.sh
    ```
-3. **本機資料**：`scripts/restore-local-state.sh <備份 zip>`。已存在的檔案不會被覆蓋（加 `--force` 才覆蓋）。
+3. **本機資料**：`scripts/restore-local-state.sh <備份 zip>`（使用 Command Line Tools 的 Python 3.9 以上）。加 `--dry-run` 可驗證封存檔並預覽結果。預設略過既有檔案，`--force` 可覆蓋一般檔案。封存檔中的符號連結、目的地路徑上的符號連結，以及衝突的封存路徑會使驗證失敗。還原上限為 100,000 個 ZIP 項目、16 GiB 展開資料及 16 MiB 清單。
 4. **常駐服務（需要時）**：
    ```zsh
    scripts/create-signing-identity.sh      # 建立簽章身分，只需一次
