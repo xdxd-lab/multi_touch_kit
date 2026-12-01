@@ -1,7 +1,7 @@
 #!/bin/zsh
 # 不開 Unity Editor 的 C# 檢查（使用 Unity 內建的 Roslyn 與 dotnet）：
 #   1. 以 Unity 的參考組件編譯 Runtime（多組 define）與 Samples~，警告視為錯誤
-#   2. 在 dotnet 上執行 Tests/UnityOffline（UDP 傳輸行為、JSON 解析器差分測試、零配置檢查）
+#   2. 在 dotnet 上執行 Tests/UnityOffline（座標路由、UDP 傳輸行為、JSON 解析器差分測試、零配置檢查）
 # 用法：scripts/test-unity-offline.sh
 #   UNITY_EDITOR=/Applications/Unity/Hub/Editor/<版本>/Unity.app   指定 Unity（預設取 Hub 中最新版）
 #   UNITY_PROJECT=<Unity 專案>   從其 Library/ScriptAssemblies 取得 Unity.InputSystem.dll，以檢查 MTK_INPUT_SYSTEM
@@ -35,9 +35,9 @@ for dir in ${UNITY_PROJECT:+$UNITY_PROJECT} ~/Projects/*(N/); do
         break
     fi
 done
-DEFINES=("UNITY_EDITOR_OSX" "UNITY_STANDALONE_WIN")
+DEFINES=("UNITY_EDITOR_OSX" "UNITY_STANDALONE_OSX" "UNITY_STANDALONE_WIN")
 if [[ -n "$INPUT_SYSTEM" ]]; then
-    DEFINES=("UNITY_EDITOR_OSX;MTK_INPUT_SYSTEM" $DEFINES)
+    DEFINES=("UNITY_EDITOR_OSX;MTK_INPUT_SYSTEM" "UNITY_STANDALONE_OSX;MTK_INPUT_SYSTEM" $DEFINES)
 else
     echo "注意：找不到 Unity.InputSystem.dll，略過 MTK_INPUT_SYSTEM 的編譯（可設定 UNITY_PROJECT）"
 fi
@@ -59,7 +59,8 @@ for f in $FRAMEWORK/System.*.dll $FRAMEWORK/Microsoft.Win32.Primitives.dll $FRAM
     NET_REFS+=(-r:$f)
 done
 $CSC -target:exe -langversion:latest -warnaserror+ -nowarn:1701,1702 $NET_REFS -out:$OUT/UnityOfflineTests.dll \
-    Tests/UnityOffline/*.cs $PACKAGE/Runtime/MultiTouchTouch.cs $PACKAGE/Runtime/Transports/IMultiTouchTransport.cs \
+    Tests/UnityOffline/*.cs $PACKAGE/Runtime/MultiTouchKitManager.cs $PACKAGE/Runtime/MultiTouchTouch.cs \
+    $PACKAGE/Runtime/Transports/IMultiTouchTransport.cs \
     $PACKAGE/Runtime/Transports/UdpTransport.cs $PACKAGE/Runtime/Transports/TouchFrameJsonParser.cs
 cat > $OUT/UnityOfflineTests.runtimeconfig.json <<JSON
 {"runtimeOptions":{"tfm":"net6.0","framework":{"name":"Microsoft.NETCore.App","version":"${FRAMEWORK:t}"}}}

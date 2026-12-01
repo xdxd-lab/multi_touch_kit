@@ -1,4 +1,5 @@
-// UdpTransport 與 TouchFrameJsonParser 的離線測試（由 scripts/test-unity-offline.sh 執行，不需要開啟 Unity Editor）：
+// 由 scripts/test-unity-offline.sh 執行，不需要開啟 Unity Editor：
+// 0. MultiTouchKitManager.ToScreen 的座標路由與 fallback（替身提供原生回傳與 Unity 畫面尺寸）
 // 1. UDP 傳輸的行為：began／ended、began 遺失、逾時取消、溢位對帳
 // 2. 解析器與 System.Text.Json 的差分測試：實際 mtk-server 輸出、隨機欄位順序／空白／多餘欄位／跳脫字元／指數、
 //    截斷與損壞的輸入（必須與標準 JSON 解析器的接受／拒絕一致，接受時內容一致）
@@ -12,6 +13,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using MultiTouchKit;
+using UnityEngine;
 
 static class UnityOfflineTests
 {
@@ -20,6 +22,7 @@ static class UnityOfflineTests
     static int Main(string[] args)
     {
         string fixture = args.Length > 0 ? args[0] : "mtk-server-frames.jsonl";
+        ScreenMappingBehavior();
         TransportBehavior();
         ParserDifferential(fixture);
         Allocation(3);
@@ -34,6 +37,40 @@ static class UnityOfflineTests
         if (!ok) s_Fails++;
         Console.WriteLine($"{(ok ? "OK" : "NG")}  {name}: got [{got}] want [{want}]");
     }
+
+    static void ScreenMappingBehavior()
+    {
+        var manager = new MultiTouchKitManager { displayId = 42 };
+        var touch = new Vector2(0.25f, 0.75f);
+        Screen.width = 1200;
+        Screen.height = 800;
+
+        MultiTouchKitNative.IsAvailable = true;
+        ExpectPosition("FullScreen：縮放並反轉 Y", manager.ToScreen(touch), 300, 200);
+        Expect("FullScreen 不呼叫原生映射", MultiTouchKitNative.MapCalls.ToString(), "0");
+
+        manager.screenMapping = MultiTouchKitManager.ScreenMappingMode.KeyWindow;
+        MultiTouchKitNative.IsAvailable = false;
+        ExpectPosition("KeyWindow：外掛不可用時回退", manager.ToScreen(touch), 300, 200);
+        Expect("外掛不可用時不呼叫原生映射", MultiTouchKitNative.MapCalls.ToString(), "0");
+
+        MultiTouchKitNative.IsAvailable = true;
+        MultiTouchKitNative.MapResult = MultiTouchKitNative.Ok;
+        ExpectPosition("KeyWindow：保留原生像素座標（含視窗外點）", manager.ToScreen(touch), -24, 720);
+        Expect("KeyWindow：原樣傳入正規化座標與顯示器 ID",
+               (MultiTouchKitNative.LastMap == (touch.x, touch.y, 42u)).ToString(), "True");
+
+        manager.displayId = 0;
+        Screen.width = 800;
+        Screen.height = 600;
+        MultiTouchKitNative.MapResult = MultiTouchKitNative.ErrorNoWindow;
+        ExpectPosition("KeyWindow：找不到視窗時以目前尺寸回退", manager.ToScreen(touch), 200, 150);
+        Expect("KeyWindow：由原生解析顯示器時傳入 0", MultiTouchKitNative.LastMap.DisplayId.ToString(), "0");
+        Expect("兩次 KeyWindow 映射各呼叫一次", MultiTouchKitNative.MapCalls.ToString(), "2");
+    }
+
+    static void ExpectPosition(string name, Vector2 actual, float x, float y)
+        => Expect(name, (actual.x, actual.y).ToString(), (x, y).ToString());
 
     // MARK: - 1. 傳輸行為
 

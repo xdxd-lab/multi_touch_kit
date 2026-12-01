@@ -4,9 +4,9 @@
 
 > 狀態（2026-10）：
 > - **已在 Unity 6000.3.27f1 實機驗證**（MF156LR、Native 傳輸、Touch Visualizer、編輯器內 Play Maximized）：10 點正常；失焦時不凍結也不殘留觸點；滑鼠線誤觸不再產生持續觸點；單指長按不會被誤取消（紀錄見 [hardware/mf156lr-summary.md](hardware/mf156lr-summary.md)）。
-> - 已知：編輯器 Game 視窗不是全螢幕時，位置與手指略有偏差。原因與網頁範例相同類型：`FullScreen` 模式假設遊戲畫面就是整片觸控面板（正規化座標直接乘上 `Screen` 尺寸），Game 視窗只佔編輯器的一部分時就會偏。`KeyWindow` 模式換算的是整個編輯器視窗的內容區、不是 Game 視窗，所以編輯器內也無法完全對齊。請以獨立 App 全螢幕驗證（見 [server-protocol.md 網頁範例的位置對齊](server-protocol.md#網頁範例的位置對齊)）。
+> - 已知：`FullScreen` 假設 Game 畫面佔滿觸控面板。`KeyWindow` 使用 macOS 選到的 Editor 視窗內容區，停靠的 Game View 只有其中一部分，落點可能偏移。
 > - 程式碼審查（[reviews/2026-10-code-review.md](reviews/2026-10-code-review.md)）後的修正，2026-10-29 已在 Unity 內實機確認：Native 回歸正常；Profiler（Deep Profile）`PollNow` 與範例 `OnGUI` GC Alloc 皆 0 B（`PlayerLoop` 約 1.3 KB 為編輯器本身開銷，與觸碰無關）；Udp 傳輸搭配 `mtk-server` 顯示正常；`mtk-server` 被 `kill -9` 後按住的觸點在逾時後 Cancelled；Play 中加入重複的 Manager 會被移除，觸控與 Input System 裝置不受影響。
-> - 待驗證：`ScreenMapping = KeyWindow` 的座標（編輯器內的 key window 是整個編輯器，需以獨立 App 驗證）。
+> - 待驗證：獨立 macOS Player 的 `KeyWindow` 實際落點，見下方驗收程序。
 > - bundle 已以 Python ctypes 在 arm64／x86_64 驗證可載入並開啟觸控螢幕。
 
 ## 安裝
@@ -128,9 +128,18 @@ foreach (var t in UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches) { /
 
 外掛 `Runtime/Plugins/macOS/MultiTouchKit.bundle` 已設定為 Editor（OSX）與 Standalone OSXUniversal，建置時自動包入。bundle 為 ad-hoc 簽章；若要簽章／公證你的 App，請連同 bundle 以你的身分重新簽章。執行檔首次開啟觸控螢幕時可能需要授權「輸入監控」。
 
+### KeyWindow 驗收（獨立 Player，未實機確認）
+
+離線測試可編譯 macOS Editor 與 Standalone Player 的 C# 分支，並以合成視窗結果驗證 `ToScreen` 的路由。原生映射成功時沿用回傳的像素座標，包含視窗外的點。外掛不可用或映射回傳錯誤時，使用目前 Unity `Screen` 尺寸做 `FullScreen` 換算。獨立 Player 的 bundle 載入、AppKit 視窗選擇、Retina 縮放及 Unity 畫面與視窗內容區的實際比例仍需執行驗收。
+
+1. 以 **Touch Visualizer** 建置 macOS Standalone Player。場景放一個 Manager，指定 `KeyWindow` 與觸控面板的 `displaySelector`。先以非全螢幕、非最大化的視窗執行，讓畫面位於觸控面板內。記錄 Player 架構、Unity 版本、顯示器排列與縮放、`Screen.width × Screen.height`。核對 `TouchDisplayId` 是面板的顯示器 ID。未解析到面板時，原生映射可能改用主螢幕。
+2. 在 Touch Visualizer 的 `OnTouch` 中，於 Began 暫時記錄 `touch.Normalized`、`touch.ScreenPosition` 與 `Screen.width/height`。確認 `MultiTouchKitNative.IsAvailable` 為 true 後，呼叫 `MultiTouchKitNative.mtk_map_to_window(touch.Normalized.x, touch.Normalized.y, manager.displayId, out var x, out var y)`，記錄原生回傳碼與座標以辨別 fallback。這裡的 `manager` 是 `MultiTouchKitManager.Instance`。
+3. 在 Player 內容區選五個測點，各點按一次。以內容區左下為原點，測點相對寬高為 `(10%,10%)`、`(90%,10%)`、`(50%,50%)`、`(10%,90%)`、`(90%,90%)`。以實際內容區像素位置核對數值及可視化圓心。建議條件為五點原生回傳皆為 `Ok`，原生像素與 Manager 記錄相同，圓心到目標不超過內容區短邊的 2%。出現軸反轉、固定偏移或比例偏差時保存紀錄及畫面。
+4. 移動並調整視窗大小後重測五點。若第二顯示器配置可用，將觸控面板設為副螢幕後再重測，記錄面板相對主螢幕的位置。另以 `FullScreen` 模式在整片觸控面板上執行對照。Editor 停靠的 Game View 結果另記，獨立 Player 結論只採用 Player 的紀錄。
+
 ## 更新原生外掛
 
-C# 改動後可執行 `scripts/test-unity-offline.sh`：不開 Editor，用 Unity 內建的 Roslyn 編譯 Runtime（多組 define）與範例，再用內建的 dotnet 跑 Udp 傳輸與 JSON 解析器的測試（行為、與 System.Text.Json 的差分測試、零配置）。
+C# 改動後可執行 `scripts/test-unity-offline.sh`。腳本直接使用 Unity 內建的 Roslyn 與 dotnet，編譯 Runtime 與範例，並執行座標路由、Udp 傳輸、JSON 解析差分及零配置測試。找到 Unity.InputSystem.dll 時會另編譯 macOS Editor 和 Standalone Player 的 Input System 分支。
 
 原生程式碼（`Sources/MultiTouchKit`、`Sources/MultiTouchKitC`）改動後執行 `scripts/build-unity-plugin.sh`，並 commit 產出的 bundle。新增 C# 檔後執行 `python3 scripts/generate-unity-meta.py`（以 git URL 安裝的套件是唯讀的，缺 `.meta` 的檔案會被忽略）。C# 結構必須與 `multitouchkit.h` 一致（見 [c-api.md](c-api.md)）。
 
