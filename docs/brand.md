@@ -1,7 +1,8 @@
 # 品牌資產（v1 定版）
 
-MultiTouchKit 的品牌資產自 2026-10-29 起為 **v1 定版**。除非另有決定，請不要再調整外觀；
-所有素材都由 `Sources/MultiTouchKitArt` 以程式產生，執行 `./scripts/generate-art.sh` 可逐位元重現。
+MultiTouchKit 的 v1 品牌資產自 2026-10-29 起定版，由 `Sources/MultiTouchKitArt` 產生。執行 `./scripts/generate-art.sh` 可逐位元重現這批素材。
+
+README 頂部另使用 2172 × 724 的研發方向橫幅。圖中的十點觸控、USB、訊號處理與應用介面以概念圖形呈現。現行模組與資料流程見 [README 的架構一節](../README.md#架構)。
 
 ## 設計
 
@@ -16,7 +17,8 @@ MultiTouchKit 的品牌資產自 2026-10-29 起為 **v1 定版**。除非另有�
 |---|---|
 | `Assets/Brand/MultiTouchKit.icns`、`MultiTouchKit.iconset/` | App 圖示；16、32 pt（含 @2x）是 5 點小尺寸專屬版，128 pt 以上帶食指點擊光圈 |
 | `Assets/Brand/MultiTouchKit-1024.png`、`MultiTouchKit.svg` | 圖示原圖 |
-| `Assets/Brand/banner.svg` | README 頂部 banner：自帶圓角深色底板，在 GitHub 的任何主題下都完整呈現 |
+| `Assets/Brand/banner.svg` | 保留的 v1 橫幅，含圓角深色底板，可由品牌素材產生器重建 |
+| `Assets/Brand/research-banner-2026.png` | README 使用的高解析研發方向橫幅，作為獨立 PNG 素材維護 |
 | `Examples/web/favicon.svg`、`favicon-16.png`、`favicon-32.png`、`apple-touch-icon.png` | 網頁範例的圖示 |
 | `Examples/web/brand.css` | 網頁用的品牌色 CSS 變數（依深淺色主題切換） |
 | `Unity/com.xdxd-lab.multitouchkit/Editor/Icons/MultiTouchKitManager.png` | Unity 元件圖示 |
