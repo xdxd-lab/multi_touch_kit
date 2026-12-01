@@ -155,13 +155,14 @@ final class WebSocketHub: @unchecked Sendable {
     }
 }
 
-/// 把每個 frame 分送給 UDP JSON、WebSocket、TUIO（在觸控來源的 queue 上呼叫）。
+/// 把每個 frame 分送給 UDP JSON、WebSocket、TUIO。啟動來源後只在來源的序列 queue 上存取。
 /// 沒有接收者時不編碼；JSON 與 TUIO 的位元組緩衝區每 frame 重複使用。
-final class OutputFanout {
+final class OutputFanout: @unchecked Sendable {
     var udp: [UDPSender] = []
     var webSocket: WebSocketHub?
     var tuioSender: UDPSender?
     private var tuio: TUIOEncoder
+    private var tuioTimer: DispatchSourceTimer?
     /// 仍在螢幕上的觸點，依 id 排序（TUIO alive；最多約 10 筆，線性搜尋）
     private var alive: [Touch] = []
     private var json: [UInt8] = []
@@ -169,6 +170,27 @@ final class OutputFanout {
 
     init(tuioSource: String) {
         tuio = TUIOEncoder(source: tuioSource)
+    }
+
+    func startTUIOSnapshots(on queue: DispatchQueue, interval: DispatchTimeInterval = .seconds(1)) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard tuioSender != nil, tuioTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(20))
+        timer.setEventHandler { [weak self] in self?.sendTUIOSnapshot() }
+        tuioTimer = timer
+        timer.resume()
+    }
+
+    func stopTUIOSnapshots() {
+        tuioTimer?.cancel()
+        tuioTimer = nil
+    }
+
+    private func sendTUIOSnapshot() {
+        guard let tuioSender else { return }
+        tuio.encodeSnapshot(alive: alive, timestamp: MultiTouchClock.now(), into: &osc)
+        tuioSender.send(osc)
     }
 
     func send(_ frame: TouchFrame) {

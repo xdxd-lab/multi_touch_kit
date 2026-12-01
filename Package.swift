@@ -31,5 +31,6 @@ let package = Package(
         .testTarget(name: "MultiTouchKitTests", dependencies: ["MultiTouchKit"]),
         .testTarget(name: "MultiTouchKitGesturesTests", dependencies: ["MultiTouchKitGestures", "MultiTouchKit"]),
         .testTarget(name: "MultiTouchKitCTests", dependencies: ["MultiTouchKitC", "CMultiTouchKit", "MultiTouchKit"]),
+        .testTarget(name: "MTKServerTests", dependencies: ["mtk-server", "MultiTouchKit"]),
     ]
 )

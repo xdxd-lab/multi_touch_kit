@@ -142,7 +142,7 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 
 ## TUIO 1.1
 
-`/tuio/2Dcur` profile，每個 frame 一個 OSC bundle（時間標記 = 立即）：
+`/tuio/2Dcur` profile，每個觸控 frame 一個 OSC bundle（時間標記 = 立即）：
 
 ```
 /tuio/2Dcur source MultiTouchKit@<主機名稱>
@@ -152,6 +152,8 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 ```
 
 `s_id` = 觸碰 `id` 的低 31 位元。座標 0...1、原點左上（TUIO 標準）。
+
+伺服器每秒另送一次完整快照。快照共用觸控 frame 的 `fseq` 序列，包含跨裝置的完整 `alive` 清單及每個活躍點的 `set`。沒有觸點時仍送空 `alive`，讓漏收放開封包的接收端恢復同步。快照延用最近 100 ms 內仍在移動的速度，其餘觸點以零速度送出。正常 frame 的速度只由原始觸控樣本計算。
 
 ## 範例用戶端
 

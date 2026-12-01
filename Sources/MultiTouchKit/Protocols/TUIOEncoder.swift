@@ -59,12 +59,23 @@ enum OSC {
 /// 整個 bundle 直接寫進同一個位元組緩衝區（每則訊息的長度先留位置、寫完再回填），
 /// 不為每則 OSC 訊息各自配置 Data；輸出與 `OSC.message`／`OSC.bundle` 組出的結果逐位元組相同。
 public struct TUIOEncoder: Sendable {
+    private struct Sample: Sendable {
+        let x: Double
+        let y: Double
+        let timestamp: UInt64
+        let vx: Float
+        let vy: Float
+    }
+
+    // 暫時沒新樣本時可重送最近一次速度，超過 100 ms 視為靜止。
+    private static let snapshotMotionAge: UInt64 = 100_000_000
+
     /// TUIO 1.1 `source` 訊息的內容，建議為「程式名稱@主機名稱」（接收端用來區分多個來源）
     public var source: String {
         didSet { sourceMessage = Self.makeSourceMessage(source) }
     }
     private var frameID: Int32 = 0
-    private var last: [UInt64: (x: Double, y: Double, t: UInt64)] = [:]
+    private var last: [UInt64: Sample] = [:]
     /// `source` 訊息每個 frame 都相同，預先編好
     private var sourceMessage: [UInt8]
     private var buffer: [UInt8] = []
@@ -91,6 +102,16 @@ public struct TUIOEncoder: Sendable {
     /// - Parameter onlyChanged: true 時 `updated` 中只取 began／moved（可直接傳 frame.touches）
     package mutating func encode(alive: [Touch], updated: [Touch], onlyChanged: Bool, timestamp: UInt64,
                                  into bytes: inout [UInt8]) {
+        encode(alive: alive, updated: updated, onlyChanged: onlyChanged, isSnapshot: false, timestamp: timestamp, into: &bytes)
+    }
+
+    /// 用相同 fseq 序列重送活躍觸點。快照不新增或更新計算速度用的來源樣本。
+    package mutating func encodeSnapshot(alive: [Touch], timestamp: UInt64, into bytes: inout [UInt8]) {
+        encode(alive: alive, updated: alive, onlyChanged: false, isSnapshot: true, timestamp: timestamp, into: &bytes)
+    }
+
+    private mutating func encode(alive: [Touch], updated: [Touch], onlyChanged: Bool, isSnapshot: Bool,
+                                 timestamp: UInt64, into bytes: inout [UInt8]) {
         // 在 1...Int32.max 循環：TUIO 把 fseq -1 視為特殊值
         frameID = frameID == .max ? 1 : frameID + 1
         bytes.removeAll(keepingCapacity: true)
@@ -110,14 +131,22 @@ public struct TUIOEncoder: Sendable {
 
         for t in updated where !t.phase.isTerminal {
             if onlyChanged && t.phase != .began && t.phase != .moved { continue }
-            var vx = 0.0
-            var vy = 0.0
-            if let p = last[t.id], timestamp > p.t {
-                let dt = Double(timestamp - p.t) / 1e9
-                vx = (t.x - p.x) / dt
-                vy = (t.y - p.y) / dt
+            var vx: Float = 0
+            var vy: Float = 0
+            if isSnapshot {
+                if t.phase == .moved, let p = last[t.id], timestamp >= p.timestamp,
+                   timestamp - p.timestamp <= Self.snapshotMotionAge {
+                    vx = p.vx
+                    vy = p.vy
+                }
+            } else {
+                if let p = last[t.id], timestamp > p.timestamp {
+                    let dt = Double(timestamp - p.timestamp) / 1e9
+                    vx = Float((t.x - p.x) / dt)
+                    vy = Float((t.y - p.y) / dt)
+                }
+                last[t.id] = Sample(x: t.x, y: t.y, timestamp: timestamp, vx: vx, vy: vy)
             }
-            last[t.id] = (t.x, t.y, timestamp)
             w.beginElement()
             w.append(string: "/tuio/2Dcur")
             w.append(string: ",sifffff")
@@ -125,13 +154,13 @@ public struct TUIOEncoder: Sendable {
             w.append(bigEndian: UInt32(bitPattern: Self.sessionID(t)))
             w.append(bigEndian: Float(t.x).bitPattern)
             w.append(bigEndian: Float(t.y).bitPattern)
-            w.append(bigEndian: Float(vx).bitPattern)
-            w.append(bigEndian: Float(vy).bitPattern)
+            w.append(bigEndian: vx.bitPattern)
+            w.append(bigEndian: vy.bitPattern)
             w.append(bigEndian: Float(0).bitPattern)
             w.endElement()
         }
         // 已離開的觸點不再需要速度基準。先檢查（不配置），只有真的有才重建字典（通常只在放開的那個 frame）
-        if last.keys.contains(where: { id in !alive.contains { $0.id == id } }) {
+        if !isSnapshot, last.keys.contains(where: { id in !alive.contains { $0.id == id } }) {
             last = last.filter { entry in alive.contains { $0.id == entry.key } }
         }
 

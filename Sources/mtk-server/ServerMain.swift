@@ -243,6 +243,7 @@ final class ServerRuntime: @unchecked Sendable {
             print("啟動失敗：\(error)")
             exit(1)
         }
+        queue.sync { outputs.startTUIOSnapshots(on: queue) }
         if source.connectedDevices.isEmpty { print("目前沒有偵測到觸控螢幕，接上後會自動開始。") }
         resolveDisplay()
         CGDisplayRegisterReconfigurationCallback({ _, flags, context in
@@ -266,6 +267,7 @@ final class ServerRuntime: @unchecked Sendable {
     private func terminate(_ message: String = "已停止") -> Never {
         gestures?.shutdown()
         outputs.webSocket?.cancel()
+        outputs.stopTUIOSnapshots()
         source.stop()
         print(message)
         exit(0)

@@ -43,6 +43,11 @@ import Testing
                 tuio.encode(alive: f.touches, updated: f.touches, onlyChanged: true, timestamp: f.timestamp, into: &osc)
                 return osc.count
             }
+            let latest = frames[999]
+            measure("TUIO snapshot \(n)指") { _ in
+                tuio.encodeSnapshot(alive: latest.touches, timestamp: latest.timestamp, into: &osc)
+                return osc.count
+            }
         }
     }
 
