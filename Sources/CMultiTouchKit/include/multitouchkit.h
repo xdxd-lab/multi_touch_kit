@@ -140,7 +140,7 @@ uint64_t mtk_now_ns(void);
 
 /*
  * 把正規化觸控座標換算成目前程式 key window（沒有則 main window）內容區的像素座標，
- * 原點在左下角（與 Unity 的 Screen 座標相同）。
+ * 原點在內容區左下角（與 Unity 的 Screen 座標相同），視窗外的座標不截斷。
  * display_id = 0 代表觸控螢幕所在的顯示器（由 mtk_set_display 選擇，預設自動）；其他值為 CGDirectDisplayID。
  * 必須在主執行緒呼叫。成功回傳 MTK_OK，沒有視窗回傳 MTK_ERR_NO_WINDOW；
  * 不在主執行緒或 out_x／out_y 為 NULL 時回傳 MTK_ERR_INVALID_ARGUMENT（不寫入輸出）。
