@@ -583,6 +583,37 @@ struct Driver {
         #expect(events.contains(.momentum(dx: 0, dy: 0, phase: .began)))
     }
 
+    @Test func scrollResumesWhenNewFingerReturnsAt140Milliseconds() throws {
+        var d = try scrollAfterLiftingOneFinger()
+        d.frame([(1, 428, 500, true), (3, 528, 520, true)], dt: 0.14)
+        #expect(d.take().isEmpty)
+        d.frame([(1, 436, 500, true), (3, 536, 520, true)])
+        #expect(d.take() == [.scroll(dx: 8, dy: 0, phase: .changed)])
+    }
+
+    @Test func scrollEndsWhenNewFingerReturnsAt200Milliseconds() throws {
+        var d = try scrollAfterLiftingOneFinger()
+        d.frame([(1, 428, 500, true), (3, 528, 520, true)], dt: 0.20)
+        #expect(d.take() == [.scroll(dx: 0, dy: 0, phase: .ended)])
+        d.frame([(1, 436, 500, true), (3, 536, 520, true)])
+        #expect(d.take().isEmpty)
+        d.frame([(1, 436, 500, false), (3, 536, 520, false)])
+        #expect(d.take().isEmpty)
+        #expect(!d.recognizer.needsTick)
+        #expect(d.recognizer.isIdle)
+    }
+
+    private func scrollAfterLiftingOneFinger() throws -> Driver {
+        var d = Driver()
+        d.twoFingers(from: CGPoint(x: 300, y: 500), CGPoint(x: 400, y: 520),
+                     to: CGPoint(x: 420, y: 500), CGPoint(x: 520, y: 520), steps: 15, lift: false)
+        let started = d.take()
+        try #require(started.contains { if case .scroll(_, _, .began) = $0 { true } else { false } })
+        d.frame([(1, 420, 500, true), (2, 520, 520, false)])
+        try #require(d.take().isEmpty)
+        return d
+    }
+
     @Test func liftingOneFingerForLongEndsScroll() {
         // 一指離開超過 0.15 秒：結束捲動，剩下的手指不再捲動
         var d = Driver()
