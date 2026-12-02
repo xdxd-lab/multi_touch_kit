@@ -45,7 +45,13 @@ def send_json(value):
     conn.sendall(header + payload)
 
 try:
-    send_json({"type": "hello", "server": "test", "devices": [{"id": 7, "product": "fixture"}]})
+    if "--empty-hello" in sys.argv:
+        devices = []
+    elif "--zero-zero-device" in sys.argv:
+        devices = [{"id": 0, "vendorId": 0, "productId": 0, "product": "simulation"}]
+    else:
+        devices = [{"id": 7, "vendorId": 8746, "productId": 1, "product": "fixture"}]
+    send_json({"type": "hello", "server": "test", "devices": devices})
     if "--close-after-hello" in sys.argv:
         raise SystemExit(0)
     read_command()

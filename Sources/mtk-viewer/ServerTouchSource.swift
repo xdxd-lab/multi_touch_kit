@@ -12,6 +12,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     private let _frameHandler = Locked<(@Sendable (TouchFrame) -> Void)?>(nil)
     private let _disconnectHandler = Locked<(@Sendable () -> Void)?>(nil)
     private let devices = Locked<[MultiTouchDeviceInfo]>([])
+    private let startupStateStorage = Locked<ViewerStartupPolicy.ServerState>(.unavailable)
     /// 只在來源佇列上維護；僅保留已交付給接收端的活躍觸點。
     private var activeTouches: [Int: [UInt64: Touch]] = [:]
     private var lastSequences: [Int: UInt64] = [:]
@@ -39,6 +40,20 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
 
     var connectedDevices: [MultiTouchDeviceInfo] { devices.wrapped }
     var hasConnectionResources: Bool { connection.wrapped != nil }
+    var startupState: ViewerStartupPolicy.ServerState { startupStateStorage.wrapped }
+
+    /// Runs a short calibration-store operation only while a hello-backed connection and device
+    /// are still live. Serializing this gate with disconnect cleanup prevents stale devices being
+    /// treated as the simulated 0/0 device during a reset.
+    func withCurrentDevice<T>(_ body: @escaping @Sendable (MultiTouchDeviceInfo) throws -> T) throws -> T? {
+        let operation = { () throws -> T? in
+            guard !self.disconnected, self.startupStateStorage.wrapped == .connected,
+                  let device = self.devices.wrapped.first(where: { $0.vendorID != 0 || $0.productID != 0 }) else { return nil }
+            return try body(device)
+        }
+        if DispatchQueue.getSpecific(key: queueKey) != nil { return try operation() }
+        return try queue.sync(execute: operation)
+    }
 
     private init(url: URL) {
         self.url = url
@@ -94,6 +109,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
         switch type {
         case "hello":
             devices.wrapped = (message["devices"] as? [[String: Any]] ?? []).compactMap(Self.device)
+            startupStateStorage.wrapped = .connected
             helloReceived.signal()
         case "device":
             guard let info = (message["device"] as? [String: Any]).flatMap(Self.device) else { return }
@@ -121,6 +137,9 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     private func finishConnection(notifyDisconnect: Bool) {
         guard !disconnected else { return }
         disconnected = true
+        if startupStateStorage.wrapped == .connected {
+            startupStateStorage.wrapped = .disconnectedAfterHello
+        }
         transportFailurePending = notifyDisconnect
         let resources = connection.withLock { current in
             defer { current = nil }

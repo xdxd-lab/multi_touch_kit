@@ -81,11 +81,14 @@ private final class LoopbackFixture: @unchecked Sendable {
     private var endpoint: URL?
     var url: URL { endpoint! }
 
-    init(closeAfterHello: Bool = false) throws {
+    init(closeAfterHello: Bool = false, emptyHello: Bool = false, zeroZeroDevice: Bool = false) throws {
         let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Tests/MTKViewerTests/websocket_fixture.py")
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-B", script.path] + (closeAfterHello ? ["--close-after-hello"] : [])
+        process.arguments = ["-B", script.path]
+            + (closeAfterHello ? ["--close-after-hello"] : [])
+            + (emptyHello ? ["--empty-hello"] : [])
+            + (zeroZeroDevice ? ["--zero-zero-device"] : [])
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -172,6 +175,7 @@ private final class LoopbackFixture: @unchecked Sendable {
             notified.signal()
         }
         #expect(source.connectedDevices.count == 1)
+        #expect(try source.withCurrentDevice { $0.id } == 7)
         try fixture.send("continue")
         #expect(received.wait(timeout: .now() + 2) == .success)
         source.queue.sync {
@@ -206,6 +210,7 @@ private final class LoopbackFixture: @unchecked Sendable {
         let deadline = DispatchTime.now() + .seconds(2)
         while source.hasConnectionResources && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.01) }
         #expect(!source.hasConnectionResources)
+        #expect(source.startupState == .disconnectedAfterHello)
         source.queue.sync {}
         #expect(source.connectedDevices.isEmpty)
 
@@ -226,6 +231,63 @@ private final class LoopbackFixture: @unchecked Sendable {
         source.queue.sync {}
         #expect(observation.snapshot.0 == 1)
         source.stop()
+        #expect(fixture.waitForExit(timeout: 3))
+    }
+
+    @Test func emptyHelloThenDisconnectStaysServerSelectedAndCannotResetCalibration() throws {
+        let fixture = try LoopbackFixture(closeAfterHello: true, emptyHello: true)
+        defer { fixture.stop() }
+        let source = try #require(ServerTouchSource.connect(to: fixture.url, timeout: 2))
+        let deadline = DispatchTime.now() + .seconds(2)
+        while source.hasConnectionResources && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        source.queue.sync {}
+
+        #expect(source.startupState == .disconnectedAfterHello)
+        #expect(source.connectedDevices.isEmpty)
+        #expect(ViewerStartupPolicy.sourceChoice(simulate: false, explicitServer: false,
+                                                  calibrationRequested: true,
+                                                  serverState: source.startupState) == .server)
+        #expect(ViewerStartupPolicy.calibrationDevice(simulate: false,
+                                                       serverState: source.startupState,
+                                                       devices: source.connectedDevices) == nil)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("calibration.json")
+        let sentinel = Data("must-not-change".utf8)
+        try sentinel.write(to: storeURL)
+        let result = try source.withCurrentDevice { device in
+            try TouchCalibrationStore(url: storeURL).remove(for: device)
+        }
+        #expect(result == nil)
+        #expect(try Data(contentsOf: storeURL) == sentinel)
+        #expect(fixture.waitForExit(timeout: 3))
+    }
+
+    @Test func connectedZeroZeroServerDeviceCannotTriggerCalibrationStoreReset() throws {
+        let fixture = try LoopbackFixture(zeroZeroDevice: true)
+        defer { fixture.stop() }
+        let source = try #require(ServerTouchSource.connect(to: fixture.url, timeout: 2))
+        #expect(source.startupState == .connected)
+        #expect(source.connectedDevices.count == 1)
+        #expect(source.connectedDevices[0].vendorID == 0 && source.connectedDevices[0].productID == 0)
+        #expect(ViewerStartupPolicy.calibrationDevice(simulate: false, serverState: source.startupState,
+                                                       devices: source.connectedDevices) == nil)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("calibration.json")
+        let sentinel = Data("must-survive-zero-zero".utf8)
+        try sentinel.write(to: storeURL)
+        let result = try source.withCurrentDevice { device in
+            try TouchCalibrationStore(url: storeURL).remove(for: device)
+        }
+        #expect(result == nil)
+        #expect(try Data(contentsOf: storeURL) == sentinel)
+        source.stop()
+        fixture.stop()
         #expect(fixture.waitForExit(timeout: 3))
     }
 
