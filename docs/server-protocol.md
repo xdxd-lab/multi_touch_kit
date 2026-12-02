@@ -29,7 +29,16 @@ swift build -c release --product mtk-server
 | `--gestures` | 同時把觸控合成為系統操作（點擊、捲動、縮放等），見 [gestures.md](gestures.md) |
 | `--gestures-dry-run`／`--gestures-swipe dock\|keys`／`--gestures-exclude BUNDLE_ID[,…]` | 手勢選項，見 [gestures.md](gestures.md) |
 | `--release-buttons` | 送出左／右／中鍵放開後離開（手勢模式異常結束、滑鼠鍵卡住時的復原，見 [gestures.md](gestures.md)） |
-| `--simulate-pattern drums\|gestures` | 模擬觸控的模式（隱含 `--simulate`；預設 `drums`）。`gestures` 依序做出各種手勢（手勢一律 dry-run） |
+| `--simulate-pattern drums\|gestures\|calibration` | 模擬觸控模式（隱含 `--simulate`；預設 `drums`）；`gestures` 依序做出各種手勢（dry-run），`calibration` 輪流點擊校正十字 |
+
+### 完整本機離線檢查
+
+```sh
+scripts/test-tuio-cli-loopback.sh  # 建置本 checkout 的 release mtk-server，執行 TUIO CLI／週期快照 loopback 驗證
+scripts/test.sh --disable-sandbox  # 完整單元與離線回歸
+```
+
+第一個腳本只向動態指定的 `127.0.0.1` UDP 埠執行 `mtk-server --simulate-pattern calibration --no-udp --no-ws`，不開觸控硬體或權限。它驗證實際 release CLI 的 source/alive/set/fseq，並在模擬觸點空閒、普通 125 Hz frame 停送的區段，確認約每秒的 empty-alive 快照；腳本最後送 SIGTERM 並檢查正常退出。`scripts/test.sh --filter …` 的快速篩選路徑不會另外執行這個較慢的 CLI 驗證。
 
 `Ctrl+C`、SIGTERM、SIGHUP（關閉終端機）、SIGQUIT 都會先放開手勢按住的滑鼠鍵、釋放裝置再結束。
 
