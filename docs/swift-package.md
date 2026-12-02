@@ -142,7 +142,7 @@ let cocoa = mapping.cocoaPoint(x: touch.x, y: touch.y)     // 全域 Cocoa 座�
 
 - 模型：每軸一個二次多項式，以最小平方擬合 9 個校正點，並以 leave-one-out 剔除一個離群點；點數或分布不足時退回仿射（`TouchCalibration`）。
 - 比對：同一個 VID／PID（序號非空時也要相同）；同 VID／PID 有多筆時優先相同的 USB 位置。
-- 即時生效：每 2 秒檢查校正檔，存檔後執行中的程式（mtk-server、Unity）立即套用並記錄在 log。
+- 即時生效：有已開啟的裝置時，每 2 秒檢查校正檔，存檔後會重新套用並記錄在 log。沒有已開啟的裝置時暫停檢查，下次開啟時讀取當時的校正。
 - 停用：`config.calibration = .disabled`；執行期間切換 `manager.isCalibrationEnabled`；環境變數 `MTK_CALIBRATION=off` 讓所有程式停用；
   mtk-server／mtk-probe 的 `--no-calibration`；C API `mtk_set_calibration_enabled(0)`；Unity Manager 的 `applyCalibration`。
 - 自訂：`config.calibration = .custom(TouchCalibration(…))`；讀寫校正檔用 `TouchCalibrationStore`。

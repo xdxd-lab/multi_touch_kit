@@ -69,8 +69,7 @@ public final class MultiTouchManager: @unchecked Sendable {
     private var nextDeviceID = 1
     private var nextTouchID: UInt64 = 1
     private var exclusiveWarningShown: Set<UInt64> = []
-    private var calibrationTimer: DispatchSourceTimer?
-    private var calibrationFileDate: Date?
+    private var calibrationWatcher: CalibrationFileWatcher?
     private let _calibrationEnabled = Locked(true)
 
     /// 建立後呼叫 `start()` 才會開始偵測
@@ -150,7 +149,6 @@ public final class MultiTouchManager: @unchecked Sendable {
             matchIterator = iterator
             published.withLock { $0.isRunning = true }
             servicesAppeared(iterator)
-            startCalibrationWatcher()
             power = PowerObserver(queue: queue) { [weak self] in
                 // 喚醒後裝置可能還沒準備好，稍等再初始化
                 self?.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.reinitializeAll(reason: "系統喚醒") }
@@ -216,27 +214,23 @@ public final class MultiTouchManager: @unchecked Sendable {
         }
     }
 
-    /// `.stored` 時每 2 秒檢查校正檔的修改時間：校正工具存檔後，執行中的程式（mtk-server、Unity）立即套用
+    /// 在第一台裝置查詢校正前取 mtime，避免漏掉讀取校正後、建立監看前的更新。
     private func startCalibrationWatcher() {
-        guard case .stored = configuration.calibration, !Self.calibrationDisabledByEnvironment else { return }
+        guard calibrationWatcher == nil, case .stored = configuration.calibration,
+              !Self.calibrationDisabledByEnvironment else { return }
         let store = TouchCalibrationStore(url: configuration.calibrationStoreURL)
-        calibrationFileDate = store.modificationDate
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(500))
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            let date = store.modificationDate
-            guard date != calibrationFileDate else { return }
-            calibrationFileDate = date
-            applyCalibration(reason: "校正檔已更新")
+        calibrationWatcher = CalibrationFileWatcher(queue: queue, modificationDate: { store.modificationDate }) { [weak self] in
+            self?.applyCalibration(reason: "校正檔已更新")
         }
-        calibrationTimer = timer
-        timer.resume()
+    }
+
+    private func stopCalibrationWatcher() {
+        calibrationWatcher?.cancel()
+        calibrationWatcher = nil
     }
 
     private func teardown() {
-        calibrationTimer?.cancel()
-        calibrationTimer = nil
+        stopCalibrationWatcher()
         for device in devices.values.sorted(by: { $0.id < $1.id }) {
             if let frame = device.cancelTouches() { frameHandler?(frame) }
             device.cancel()
@@ -323,6 +317,7 @@ public final class MultiTouchManager: @unchecked Sendable {
         device.stalePolicy = ContactTracker.StalePolicy(timeout: max(0, configuration.staleTouchTimeout),
                                                         tolerance: configuration.staleTouchTolerance)
         device.reportTimeout = max(0, configuration.reportTimeout)
+        startCalibrationWatcher()
         let resolvedCalibration = calibration(for: device.info)
         device.calibration = resolvedCalibration?.0
         // weak：manager 釋放期間仍可能有一筆已排入 queue 的報告
@@ -363,6 +358,7 @@ public final class MultiTouchManager: @unchecked Sendable {
 
     private func remove(_ device: TouchDevice) {
         guard devices.removeValue(forKey: device.id) != nil else { return }
+        if devices.isEmpty { stopCalibrationWatcher() }
         if let frame = device.cancelTouches() { frameHandler?(frame) }
         device.cancel()
         emitLog("裝置 #\(device.id) \(device.info.product) 已移除")

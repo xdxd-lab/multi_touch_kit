@@ -33,12 +33,14 @@ swift build -c release --product mtk-server
 
 ### 完整本機離線檢查
 
+`scripts/test.sh`（含 `--filter` 路徑）涵蓋可攜性及單元回歸。release 執行檔的 TUIO CLI loopback 需要另跑下列專用腳本。
+
 ```sh
 scripts/test-tuio-cli-loopback.sh  # 建置本 checkout 的 release mtk-server，執行 TUIO CLI／週期快照 loopback 驗證
 scripts/test.sh --disable-sandbox  # 完整單元與離線回歸
 ```
 
-第一個腳本先跑合成快照判定案例，再建置並只向動態指定的 `127.0.0.1` UDP 埠執行 `mtk-server --simulate-pattern calibration --no-udp --no-ws`，不開觸控硬體或權限。Build 與 CLI 子程序都移除繼承的 `MTK_TEST_SIMULATE_GRANT`，並固定 `MTK_CALIBRATION=off`；合成測試會在 mock Popen 下驗證兩個子程序的環境。它驗證實際 release CLI 的 source/alive/set/fseq，並在模擬觸點空閒、普通 125 Hz frame 停送的區段，確認約每秒的 empty-alive 快照；連續序號與 source 用來排除遺失觸控 burst 後的普通 release 假陽性。預設 build 上限 300 秒、整體上限 600 秒，可用 `MTK_TUIO_BUILD_TIMEOUT` 與 `MTK_TUIO_TEST_TOTAL_TIMEOUT` 調整。腳本最後送 SIGTERM 並檢查正常退出；逾時會終止程序群並等待 leader 結束，且確認 process group 已消失。若 build leader 先退出而子程序仍留在 process group，測試會清理後回報失敗；leader 非零退出時，錯誤會同時保留原始狀態碼、build log 與 cleanup 結果。`scripts/test.sh --filter …` 的快速篩選路徑不會另外執行這個較慢的 CLI 驗證。
+第一個腳本先跑合成快照判定案例，再建置並只向動態指定的 `127.0.0.1` UDP 埠執行 `mtk-server --simulate-pattern calibration --no-udp --no-ws`，不開觸控硬體或權限。Build 與 CLI 子程序都移除繼承的 `MTK_TEST_SIMULATE_GRANT`，並固定 `MTK_CALIBRATION=off`；合成測試會在 mock Popen 下驗證兩個子程序的環境。它驗證實際 release CLI 的 source/alive/set/fseq，並在模擬觸點空閒、普通 125 Hz frame 停送的區段，確認約每秒的 empty-alive 快照；連續序號與 source 用來排除遺失觸控 burst 後的普通 release 假陽性。預設 build 上限 300 秒、整體上限 600 秒，可用 `MTK_TUIO_BUILD_TIMEOUT` 與 `MTK_TUIO_TEST_TOTAL_TIMEOUT` 調整。腳本最後送 SIGTERM 並檢查正常退出；逾時會終止程序群並等待 leader 結束，且確認 process group 已消失。若 build leader 先退出而子程序仍留在 process group，測試會清理後回報失敗；leader 非零退出時，錯誤會同時保留原始狀態碼、build log 與 cleanup 結果。
 
 `Ctrl+C`、SIGTERM、SIGHUP（關閉終端機）、SIGQUIT 都會先放開手勢按住的滑鼠鍵、釋放裝置再結束。
 
