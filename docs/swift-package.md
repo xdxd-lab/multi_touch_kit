@@ -127,6 +127,8 @@ let cocoa = mapping.cocoaPoint(x: touch.x, y: touch.y)     // 全域 Cocoa 座�
 
 面板與 LCD 的對位不完美時（MF156LR 實測各角落有方向不同的小偏差），可以建立觸控校正：
 
+要測試模擬校正，請明確執行 `mtk-viewer --simulate --calibrate`。經由 `--server` 收到空裝置清單或連線中斷時，viewer 不會推測模擬裝置，也不會改開直接 HID；`--calibrate-reset` 只在 server 仍連線且回報真實裝置時執行。
+
 1. 執行 `mtk-viewer --calibrate`。常駐的 mtk-server 執行中也可以：viewer 會透過它的 WebSocket 收集（不必暫停服務）；沒有執行時直接讀取觸控螢幕。
 2. 畫面同時顯示 9 個十字。以任意順序點擊十字的中心，可以重複點；靠近十字（面板寬度的 8% 內）的觸碰會自動歸給它，太遠的不採用。
    每個十字下方即時顯示點擊次數與殘差，觸點畫在以目前結果校正後的位置（小圓環是原始位置），平均誤差顯示在中間的面板。

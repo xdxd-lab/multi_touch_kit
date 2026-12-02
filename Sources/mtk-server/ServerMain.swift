@@ -1,8 +1,28 @@
 // mtk-server：獨占觸控螢幕，透過 UDP JSON、WebSocket、TUIO 1.1 廣播給其他程式。
 import CoreGraphics
+import Darwin
 import Foundation
 import MultiTouchKit
 import MultiTouchKitGestures
+
+/// 以固定大小緩衝區取得主機名，避免 Foundation 的延遲名稱解析路徑。
+func serverTUIOSource(hostname: String? = systemHostName()) -> String {
+    let host = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return "MultiTouchKit@\(host.isEmpty ? "localhost" : host)"
+}
+
+private func systemHostName() -> String? {
+    // macOS hostname 最大 255 bytes；多留一格並強制終止，避免讀取未終止緩衝區。
+    var buffer = [CChar](repeating: 0, count: 256)
+    let result = buffer.withUnsafeMutableBufferPointer { ptr in
+        gethostname(ptr.baseAddress!, ptr.count)
+    }
+    guard result == 0 else { return nil }
+    buffer[255] = 0
+    let name = buffer.withUnsafeBufferPointer { String(validatingCString: $0.baseAddress!) }
+    guard let name, !name.isEmpty else { return nil }
+    return name
+}
 
 struct ServerOptions {
     var udpTargets = ["127.0.0.1:7777"]
@@ -160,7 +180,7 @@ final class ServerRuntime: @unchecked Sendable {
     /// 實體觸控螢幕時才有（log、裝置事件）
     private let manager: MultiTouchManager?
     private var queue: DispatchQueue { source.queue }
-    private let outputs = OutputFanout(tuioSource: "MultiTouchKit@\(ProcessInfo.processInfo.hostName)")
+    private let outputs = OutputFanout(tuioSource: serverTUIOSource())
     private var signalSources: [DispatchSourceSignal] = []
     private var gestures: GestureController?
     /// 送出系統事件的手勢（不是 dry-run）需要「輔助使用」
@@ -243,6 +263,7 @@ final class ServerRuntime: @unchecked Sendable {
             print("啟動失敗：\(error)")
             exit(1)
         }
+        queue.sync { outputs.startTUIOSnapshots(on: queue) }
         if source.connectedDevices.isEmpty { print("目前沒有偵測到觸控螢幕，接上後會自動開始。") }
         resolveDisplay()
         CGDisplayRegisterReconfigurationCallback({ _, flags, context in
@@ -266,6 +287,7 @@ final class ServerRuntime: @unchecked Sendable {
     private func terminate(_ message: String = "已停止") -> Never {
         gestures?.shutdown()
         outputs.webSocket?.cancel()
+        outputs.stopTUIOSnapshots()
         source.stop()
         print(message)
         exit(0)

@@ -5,6 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # 換機可攜性（本機絕對路徑、個人檔案、Unity 外掛架構）
 scripts/check-portability.sh
+# 以合成 ZIP 與暫存 HOME 驗證備份還原。
+/usr/bin/python3 -B Tests/RestoreLocalState/test_restore.py
+# 用本機 loopback 連線驗證 WebSocket 範例用戶端。
+/usr/bin/python3 -B Tests/WebSocketClient/test_ws_client.py
 CLT=/Library/Developer/CommandLineTools/Library/Developer
 if [[ -d "$CLT/Frameworks/Testing.framework" ]] && [[ "$(xcode-select -p)" != *Xcode*.app* ]]; then
     swift test \

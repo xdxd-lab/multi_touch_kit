@@ -40,6 +40,7 @@ public final class GestureController: @unchecked Sendable {
     private let _displayID = Locked<CGDirectDisplayID?>(nil)
     private let _frontmostBundleID = Locked<String?>(nil)
     private let _logHandler = Locked<(@Sendable (String) -> Void)?>(nil)
+    private let mapPoint: @Sendable (CGDirectDisplayID, Double, Double) -> CGPoint
     private var observers: [NSObjectProtocol] = []
 
     // 以下只在 queue 上存取
@@ -56,10 +57,18 @@ public final class GestureController: @unchecked Sendable {
     /// - Parameters:
     ///   - queue: 觸控來源的佇列（通常是 `MultiTouchManager.queue`）
     ///   - output: 送出端，例如 `CGEventGestureOutput` 或 dry-run 用的 `LoggingGestureOutput`
-    public init(configuration: Configuration = .init(), queue: DispatchQueue, output: GestureOutput) {
+    public convenience init(configuration: Configuration = .init(), queue: DispatchQueue, output: GestureOutput) {
+        self.init(configuration: configuration, queue: queue, output: output) { displayID, x, y in
+            ScreenMapping(displayID: displayID).globalPoint(x: x, y: y)
+        }
+    }
+
+    init(configuration: Configuration, queue: DispatchQueue, output: GestureOutput,
+         mapPoint: @escaping @Sendable (CGDirectDisplayID, Double, Double) -> CGPoint) {
         self.configuration = configuration
         self.queue = queue
         self.output = output
+        self.mapPoint = mapPoint
         recognizer = GestureRecognizer(configuration: configuration.recognizer)
     }
 
@@ -148,9 +157,8 @@ public final class GestureController: @unchecked Sendable {
             }
             return
         }
-        let mapping = ScreenMapping(displayID: displayID)
         let mapped = touches.map {
-            GestureTouch(id: $0.id, position: mapping.globalPoint(x: $0.x, y: $0.y), isDown: !$0.phase.isTerminal)
+            GestureTouch(id: $0.id, position: mapPoint(displayID, $0.x, $0.y), isDown: !$0.phase.isTerminal)
         }
         send(recognizer.process(mapped, at: time))
         updateTimer()

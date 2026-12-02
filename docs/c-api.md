@@ -136,6 +136,7 @@ App 從背景回到前景時，也可以主動呼叫 `mtk_request_resync()` 對�
 `NULL` 或 `""` 代表使用環境變數 `MTK_DISPLAY`，未設定時為 `auto`。符合多台時取第一台非主螢幕並在 log 中提示。結果會快取，顯示器設定改變（接線、解析度、排列）或觸控裝置改變時自動重新選擇。
 
 `mtk_map_to_window` 的 `display_id = 0` 使用這裡選到的顯示器；非 0 則直接使用該 `CGDirectDisplayID`。
+回傳座標以內容區左下角為原點，會依 content view 的 bounds 原點與 Y 軸方向換算。視窗外的座標不截斷。
 
 本專案開發機的實例（2026-10-28，`mtk-server --list-displays`）：
 

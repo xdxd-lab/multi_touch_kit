@@ -3,6 +3,10 @@ import AppKit
 import MultiTouchKit
 import MultiTouchKitArt
 
+enum ViewerStatusMessage {
+    static let serverDisconnected = "連線中斷，請重新啟動 viewer"
+}
+
 @main
 @MainActor
 final class ViewerApp: NSObject, NSApplicationDelegate {
@@ -82,22 +86,34 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
         let handler: @Sendable (TouchFrame) -> Void = { frame in
             DispatchQueue.main.async { MainActor.assumeIsolated { ViewerApp.shared?.receive(frame) } }
         }
+        var serverSource: ServerTouchSource?
+        if !simulate, serverURL != nil || calibrate || calibrateReset {
+            serverSource = ServerTouchSource.connect(to: serverURL ?? Self.serverURL, timeout: 1.5)
+        }
+        let startupChoice = ViewerStartupPolicy.sourceChoice(
+            simulate: simulate, explicitServer: serverURL != nil,
+            calibrationRequested: calibrate || calibrateReset,
+            serverState: serverSource?.startupState ?? .unavailable)
+
         let source: TouchSource
         var sourceDescription = "模擬觸控"
-        if simulate {
+        switch startupChoice {
+        case .simulated:
             source = SimulatedTouchSource()
             touchView.status = "模擬觸控"
-        } else if serverURL != nil || calibrate || calibrateReset,
-                  let server = ServerTouchSource.connect(to: serverURL ?? Self.serverURL, timeout: 1.5),
-                  !server.connectedDevices.isEmpty || serverURL != nil {
+        case .server:
+            guard let server = serverSource else {
+                print("無法連線 \((serverURL ?? Self.serverURL).absoluteString)（mtk-server 沒有執行或沒有開 WebSocket）")
+                exit(1)
+            }
             // 常駐 mtk-server 獨占著觸控螢幕：透過它的 WebSocket 收集（frame 中有校正前的座標）
             source = server
             sourceDescription = "透過 mtk-server"
             print("透過 mtk-server（\(server.url.absoluteString)）接收觸控")
-        } else if let serverURL {
-            print("無法連線 \(serverURL.absoluteString)（mtk-server 沒有執行或沒有開 WebSocket）")
+        case .failExplicitServer:
+            print("無法連線 \((serverURL ?? Self.serverURL).absoluteString)（mtk-server 沒有執行或沒有開 WebSocket）")
             exit(1)
-        } else {
+        case .directHID:
             // 校正必須收集原始座標：不套用目前的校正
             if calibrate || calibrateReset { configuration.calibration = .disabled }
             let manager = MultiTouchManager(configuration: configuration)
@@ -109,6 +125,32 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
             sourceDescription = "直接讀取觸控螢幕"
         }
         source.frameHandler = handler
+        if let server = source as? ServerTouchSource {
+            server.deviceListHandler = { devices in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        ViewerApp.shared?.calibrationView?.reconcileDevices(devices)
+                    }
+                }
+            }
+            server.disconnectHandler = {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        ViewerApp.shared?.calibrationView?.invalidateSession("mtk-server 連線中斷")
+                        ViewerApp.shared?.setStatus(ViewerStatusMessage.serverDisconnected)
+                    }
+                }
+            }
+        } else if let manager = source as? MultiTouchManager {
+            manager.deviceHandler = { event in
+                guard case .removed(let device) = event else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        ViewerApp.shared?.calibrationView?.deviceWasRemoved(device)
+                    }
+                }
+            }
+        }
         self.source = source
         if !simulate {
             do {
@@ -116,30 +158,81 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
             } catch {
                 touchView.status = "啟動失敗：\(error)"
             }
-            if source.connectedDevices.isEmpty { touchView.status = "沒有偵測到觸控螢幕，接上後會自動開始" }
+            if source.connectedDevices.isEmpty {
+                touchView.status = serverSource?.startupState == .disconnectedAfterHello
+                    ? ViewerStatusMessage.serverDisconnected : "沒有偵測到觸控螢幕，接上後會自動開始"
+            }
         }
         if calibrate || calibrateReset {
-            // mtk-server --simulate 沒有 device 訊息：以模擬裝置資訊代替（只用於測試畫面）
-            let simulated = simulate || (source is ServerTouchSource && source.connectedDevices.isEmpty)
-            guard let device = source.connectedDevices.first ?? (simulated ? SimulatedTouchSource.deviceInfo : nil) else {
+            let device = ViewerStartupPolicy.calibrationDevice(
+                sourceChoice: startupChoice, serverState: serverSource?.startupState ?? .unavailable,
+                devices: source.connectedDevices)
+            guard let device else {
                 print("找不到觸控螢幕：沒有接上，或被其他程式獨占（例如 Unity，或沒有開 WebSocket 的 mtk-server）。請關閉該程式後再試")
+                source.stop()
                 exit(1)
             }
             if calibrateReset {
-                let store = TouchCalibrationStore()
-                do {
-                    let removed = try store.remove(for: device)
-                    print(removed > 0 ? "已刪除 \(device.product) 的觸控校正（\(store.url.path)）；執行中的 mtk-server 會在 2 秒內停止套用"
-                                      : "\(device.product) 沒有觸控校正")
-                    source.stop()
-                    exit(0)
-                } catch {
-                    print("刪除失敗：\(error.localizedDescription)")
-                    exit(1)
+                if let server = source as? ServerTouchSource {
+                    do {
+                        guard let result = try server.withCurrentDevice(matching: device, { currentDevice -> (Int, String, String) in
+                            let store = TouchCalibrationStore()
+                            return (try store.remove(for: currentDevice), store.url.path, currentDevice.product)
+                        }) else {
+                            print("mtk-server 已中斷、裝置身分已變更或沒有有效裝置；未修改校正資料")
+                            source.stop()
+                            exit(1)
+                        }
+                        print(result.0 > 0 ? "已刪除 \(result.2) 的觸控校正（\(result.1)）；執行中的 mtk-server 會在 2 秒內停止套用"
+                                           : "\(result.2) 沒有觸控校正")
+                        source.stop()
+                        exit(0)
+                    } catch {
+                        print("刪除失敗：\(error.localizedDescription)")
+                        exit(1)
+                    }
+                } else {
+                    let store = TouchCalibrationStore()
+                    do {
+                        let removed = try store.remove(for: device)
+                        print(removed > 0 ? "已刪除 \(device.product) 的觸控校正（\(store.url.path)）"
+                                          : "\(device.product) 沒有觸控校正")
+                        source.stop()
+                        exit(0)
+                    } catch {
+                        print("刪除失敗：\(error.localizedDescription)")
+                        exit(1)
+                    }
                 }
             }
             let match = DisplayLocator.resolve(selector, panel: device)
-            calibrationView = CalibrationView(context: .init(device: device, display: match?.display, sourceDescription: sourceDescription))
+            let storeURL = TouchCalibrationStore.defaultURL
+            let saveEntryIfCurrent: (TouchCalibrationStore.Entry) throws -> Bool = { entry in
+                if let server = source as? ServerTouchSource {
+                    return try server.withCurrentDevice(matching: device) { _ in
+                        try TouchCalibrationStore(url: storeURL).save(entry)
+                        return true
+                    } ?? false
+                }
+                if let manager = source as? MultiTouchManager {
+                    return try manager.queue.sync {
+                        guard manager.connectedDevices.contains(where: { CalibrationSession.sameIdentity($0, device) }) else {
+                            return false
+                        }
+                        try TouchCalibrationStore(url: storeURL).save(entry)
+                        return true
+                    }
+                }
+                guard source.connectedDevices.contains(where: { CalibrationSession.sameIdentity($0, device) }) else {
+                    return false
+                }
+                try TouchCalibrationStore(url: storeURL).save(entry)
+                return true
+            }
+            calibrationView = CalibrationView(context: .init(
+                device: device, display: match?.display, sourceDescription: sourceDescription,
+                saveEntryIfCurrent: saveEntryIfCurrent,
+                storeURL: storeURL))
         }
 
         var screen = NSScreen.main ?? NSScreen.screens[0]

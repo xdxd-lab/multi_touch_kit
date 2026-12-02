@@ -373,6 +373,13 @@ public func mtkTouchDisplayID() -> UInt32 {
     return MainActor.assumeIsolated { TouchDisplay.resolve() }
 }
 
+/// 將 content view 自身座標換算成相對內容區左下角的像素座標。
+func windowPixelPoint(_ point: CGPoint, bounds: CGRect, isFlipped: Bool, scale: CGFloat) -> CGPoint {
+    let x = point.x - bounds.minX
+    let y = isFlipped ? bounds.maxY - point.y : point.y - bounds.minY
+    return CGPoint(x: x * scale, y: y * scale)
+}
+
 @_cdecl("mtk_map_to_window")
 public func mtkMapToWindow(_ x: Float, _ y: Float, _ displayID: UInt32,
                            _ outX: UnsafeMutablePointer<Float>?, _ outY: UnsafeMutablePointer<Float>?) -> Int32 {
@@ -384,10 +391,9 @@ public func mtkMapToWindow(_ x: Float, _ y: Float, _ displayID: UInt32,
         let resolved = displayID != 0 ? displayID : TouchDisplay.resolve()
         let screenPoint = TouchDisplay.cocoaPoint(x: Double(x), y: Double(y), displayID: resolved != 0 ? resolved : CGMainDisplayID())
         let inWindow = window.convertPoint(fromScreen: screenPoint)
-        var inView = view.convert(inWindow, from: nil)
-        if view.isFlipped { inView.y = view.bounds.height - inView.y }
-        let scale = window.backingScaleFactor
-        return CGPoint(x: inView.x * scale, y: inView.y * scale)
+        let inView = view.convert(inWindow, from: nil)
+        return windowPixelPoint(inView, bounds: view.bounds, isFlipped: view.isFlipped,
+                                scale: window.backingScaleFactor)
     }
     guard let point else { return MTK_ERR_NO_WINDOW }
     outX.pointee = Float(point.x)

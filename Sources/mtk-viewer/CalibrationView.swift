@@ -12,16 +12,19 @@ final class CalibrationView: NSView {
         var display: DisplayInfo?
         /// 「透過常駐 mtk-server」或「直接讀取觸控螢幕」
         var sourceDescription: String
+        /// Validates device identity and writes on the source queue as one operation.
+        var saveEntryIfCurrent: (TouchCalibrationStore.Entry) throws -> Bool
+        var storeURL: URL
     }
 
     private static let targetNames = ["左上", "上", "右上", "左", "中", "右", "左下", "下", "右下"]
 
     private let context: Context
-    private let store = TouchCalibrationStore()
     /// 正規化座標（面板）→ 這個 view 的座標
     var toView: (Double, Double) -> CGPoint = { _, _ in .zero }
-    private var collector: TouchCalibrationCollector
-    private var fit: TouchCalibration.Fit?
+    private var session: CalibrationSession
+    private var collector: TouchCalibrationCollector { session.collector }
+    private var fit: TouchCalibration.Fit? { session.fit }
     private var tapMarks: [(position: TouchCalibration.Point, target: Int?)] = []
     private var live: [UInt64: TouchCalibration.Point] = [:]
     private var ripples: [(point: TouchCalibration.Point, start: CFTimeInterval, id: UInt64)] = []
@@ -31,8 +34,7 @@ final class CalibrationView: NSView {
 
     init(context: Context) {
         self.context = context
-        collector = TouchCalibrationCollector(panelWidthMillimeters: context.device.physicalWidthMillimeters,
-                                              panelHeightMillimeters: context.device.physicalHeightMillimeters)
+        session = CalibrationSession(device: context.device, display: context.display)
         super.init(frame: .zero)
     }
 
@@ -47,10 +49,10 @@ final class CalibrationView: NSView {
     // MARK: - 輸入
 
     func apply(_ frame: TouchFrame) {
-        for tap in collector.process(frame) {
+        guard let taps = session.process(frame) else { return }
+        for tap in taps {
             tapMarks.append((tap.position, tap.target))
         }
-        fit = collector.fit
         for touch in frame.touches {
             let raw = TouchCalibration.Point(x: touch.uncalibratedX ?? touch.x, y: touch.uncalibratedY ?? touch.y)
             if touch.phase.isTerminal {
@@ -69,8 +71,12 @@ final class CalibrationView: NSView {
         switch (event.keyCode, key) {
         case (36, _), (76, _), (_, "s"): save()
         case (_, "r"):
-            collector.reset()
-            fit = nil
+            guard session.isValid else {
+                message = "校正 session 已失效，請重新啟動校正"
+                needsDisplay = true
+                return
+            }
+            session.reset()
             tapMarks.removeAll()
             message = "已清除，重新開始點擊"
         case (53, _), (_, "q"):
@@ -82,28 +88,47 @@ final class CalibrationView: NSView {
     }
 
     private func save() {
-        guard let fit else {
-            message = "至少需要 3 個十字有點擊才能儲存（建議 9 個都點）"
-            return
-        }
-        if let problem = fit.problem {
-            message = "無法儲存：\(problem)。按 R 清除後重來"
-            return
-        }
-        let errors = collector.meanErrors(fit)
-        let entry = TouchCalibrationStore.Entry(
-            device: .init(context.device), displayEDID: context.display?.edid, displayName: context.display?.name,
-            calibration: fit.calibration, samples: collector.samples, errorBefore: errors.before, errorAfter: errors.after ?? 0)
         do {
-            try store.save(entry)
-            let few = fewTapsTargets
-            message = String(format: "已儲存：%@（平均誤差 %.1f → %.1f mm）。執行中的 mtk-server 會在 2 秒內套用", store.url.path,
-                             errors.before, errors.after ?? 0)
-                + (few.isEmpty ? "" : "。提示：\(few) 點擊少於 3 次，可再點幾次後重新儲存")
-            print(message)
+            switch try session.save(writeIfCurrent: context.saveEntryIfCurrent) {
+            case .notReady:
+                message = "至少需要 3 個十字有點擊才能儲存（建議 9 個都點）"
+            case .invalidFit(let problem):
+                message = "無法儲存：\(problem)。按 R 清除後重來"
+            case .invalidated(let reason):
+                invalidateSession(reason)
+            case .saved(let before, let after):
+                let few = fewTapsTargets
+                message = String(format: "已儲存：%@（平均誤差 %.1f → %.1f mm）。執行中的 mtk-server 會在 2 秒內套用", context.storeURL.path,
+                                 before, after)
+                    + (few.isEmpty ? "" : "。提示：\(few) 點擊少於 3 次，可再點幾次後重新儲存")
+                print(message)
+            }
         } catch {
             message = "儲存失敗：\(error.localizedDescription)"
         }
+        needsDisplay = true
+    }
+
+    func reconcileDevices(_ devices: [MultiTouchDeviceInfo]) {
+        guard session.isValid else { return }
+        session.reconcileDevices(devices)
+        if !session.isValid { invalidateSession(session.invalidationReason ?? "校正裝置已移除或被替換") }
+    }
+
+    func deviceWasRemoved(_ device: MultiTouchDeviceInfo) {
+        guard session.isValid else { return }
+        session.deviceWasRemoved(device)
+        if !session.isValid { invalidateSession(session.invalidationReason ?? "校正裝置已移除") }
+    }
+
+    func invalidateSession(_ reason: String) {
+        session.invalidate(reason)
+        message = "校正已失效：\(reason)。Enter／S 無法儲存，請重新啟動校正"
+        live.removeAll()
+        ripples.removeAll()
+        timer?.invalidate()
+        timer = nil
+        needsDisplay = true
     }
 
     private var fewTapsTargets: String {

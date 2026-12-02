@@ -29,7 +29,16 @@ swift build -c release --product mtk-server
 | `--gestures` | 同時把觸控合成為系統操作（點擊、捲動、縮放等），見 [gestures.md](gestures.md) |
 | `--gestures-dry-run`／`--gestures-swipe dock\|keys`／`--gestures-exclude BUNDLE_ID[,…]` | 手勢選項，見 [gestures.md](gestures.md) |
 | `--release-buttons` | 送出左／右／中鍵放開後離開（手勢模式異常結束、滑鼠鍵卡住時的復原，見 [gestures.md](gestures.md)） |
-| `--simulate-pattern drums\|gestures` | 模擬觸控的模式（隱含 `--simulate`；預設 `drums`）。`gestures` 依序做出各種手勢（手勢一律 dry-run） |
+| `--simulate-pattern drums\|gestures\|calibration` | 模擬觸控模式（隱含 `--simulate`；預設 `drums`）；`gestures` 依序做出各種手勢（dry-run），`calibration` 輪流點擊校正十字 |
+
+### 完整本機離線檢查
+
+```sh
+scripts/test-tuio-cli-loopback.sh  # 建置本 checkout 的 release mtk-server，執行 TUIO CLI／週期快照 loopback 驗證
+scripts/test.sh --disable-sandbox  # 完整單元與離線回歸
+```
+
+第一個腳本先跑合成快照判定案例，再建置並只向動態指定的 `127.0.0.1` UDP 埠執行 `mtk-server --simulate-pattern calibration --no-udp --no-ws`，不開觸控硬體或權限。Build 與 CLI 子程序都移除繼承的 `MTK_TEST_SIMULATE_GRANT`，並固定 `MTK_CALIBRATION=off`；合成測試會在 mock Popen 下驗證兩個子程序的環境。它驗證實際 release CLI 的 source/alive/set/fseq，並在模擬觸點空閒、普通 125 Hz frame 停送的區段，確認約每秒的 empty-alive 快照；連續序號與 source 用來排除遺失觸控 burst 後的普通 release 假陽性。預設 build 上限 300 秒、整體上限 600 秒，可用 `MTK_TUIO_BUILD_TIMEOUT` 與 `MTK_TUIO_TEST_TOTAL_TIMEOUT` 調整。腳本最後送 SIGTERM 並檢查正常退出；逾時會終止程序群並等待 leader 結束，且確認 process group 已消失。若 build leader 先退出而子程序仍留在 process group，測試會清理後回報失敗；leader 非零退出時，錯誤會同時保留原始狀態碼、build log 與 cleanup 結果。`scripts/test.sh --filter …` 的快速篩選路徑不會另外執行這個較慢的 CLI 驗證。
 
 `Ctrl+C`、SIGTERM、SIGHUP（關閉終端機）、SIGQUIT 都會先放開手勢按住的滑鼠鍵、釋放裝置再結束。
 
@@ -142,7 +151,7 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 
 ## TUIO 1.1
 
-`/tuio/2Dcur` profile，每個 frame 一個 OSC bundle（時間標記 = 立即）：
+`/tuio/2Dcur` profile，每個觸控 frame 一個 OSC bundle（時間標記 = 立即）：
 
 ```
 /tuio/2Dcur source MultiTouchKit@<主機名稱>
@@ -153,6 +162,8 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 
 `s_id` = 觸碰 `id` 的低 31 位元。座標 0...1、原點左上（TUIO 標準）。
 
+伺服器每秒另送一次完整快照。快照共用觸控 frame 的 `fseq` 序列，包含跨裝置的完整 `alive` 清單及每個活躍點的 `set`。沒有觸點時仍送空 `alive`，讓漏收放開封包的接收端恢復同步。快照延用最近 100 ms 內仍在移動的速度，其餘觸點以零速度送出，且快照不改變正常 frame 的速度基準。正常 frame 的 moved 速度以該觸點上一個時間戳較新的真實樣本為基準；stationary 會更新時間與位置基準，但不輸出 `set`，所以靜止一段時間後重新移動時不會把靜止期間算進速度。時間戳非遞增的樣本不會倒退速度基準；ended/cancelled 觸點則會移除其基準。
+
 ## 範例用戶端
 
 | 檔案 | 說明 |
@@ -162,6 +173,8 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 | `Examples/python/tuio_receiver.py [PORT] [秒數]` | 內含極簡 OSC 解碼 |
 | `Examples/web/index.html` | 瀏覽器開啟即可畫出觸點；`?ws=ws://主機:埠` 可覆寫網址、`?debug` 顯示診斷。位置換算見下節 |
 | Unity `UdpTransport` | 見 [unity.md](unity.md) |
+
+Python WebSocket 範例送出升級請求並讀取回應標頭的總期限為 5 秒，標頭上限為 16 KiB（含結束空行）。若標頭未收完就斷線、逾時或超過上限，用戶端會印出錯誤並以非零狀態結束。
 
 ### 網頁範例的位置對齊
 

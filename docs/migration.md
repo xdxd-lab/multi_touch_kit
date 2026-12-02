@@ -26,7 +26,7 @@ scripts/backup-local-state.sh            # 產生 ~/MultiTouchKit-local-state-<�
 scripts/backup-local-state.sh --list     # 只列出會收錄的檔案
 ```
 
-收錄第 1 節標為「備份」的項目，並附 `MANIFEST.txt`（來源路徑、大小、SHA-256、機器與 macOS 版本）。
+收錄第 1 節標為「備份」的項目，並附 `MANIFEST.txt`（相對路徑、SHA-256、機器與 macOS 版本）。雜湊用來檢查檔案完整性。請使用自己建立或來自可信來源的備份。
 zip 不進 repo；可存在外接硬碟，或上傳到 GitHub 的**草稿 Release**（只有 repo 擁有者登入後看得到）。
 
 ## 3. 新機：還原
@@ -39,7 +39,10 @@ zip 不進 repo；可存在外接硬碟，或上傳到 GitHub 的**草稿 Releas
    cd MultiTouchKit
    swift build && scripts/test.sh
    ```
-3. **本機資料**：`scripts/restore-local-state.sh <備份 zip>`。已存在的檔案不會被覆蓋（加 `--force` 才覆蓋）。
+3. **本機資料**：`scripts/restore-local-state.sh <備份 zip>`（使用 Command Line Tools 的 Python 3.9 以上）。加 `--dry-run` 可驗證封存檔並預覽結果。預設略過既有檔案，`--force` 可覆蓋一般檔案。
+   - 支援舊版 macOS `zip -X` 寫入 UTF-8 名稱但未設定 ZIP UTF-8 旗標的備份。ZIP 項目及清單都必須使用相對路徑。封存檔或目的地路徑中的符號連結會使驗證失敗。
+   - 部分 macOS 合法名稱仍無法還原，包括含反斜線、ASCII 控制字元（含換行及 DEL），或連同 `MultiTouchKit-local-state/` 前綴達 1024 個 UTF-8 位元組的路徑。大小寫折疊與 Unicode NFD 正規化後重合的路徑也會被拒絕，包含父目錄名稱與檔案／目錄的衝突。若還能存取原檔，可先改名再重新備份。
+   - 還原上限為 100,000 個 ZIP 項目（含目錄及清單）、所有項目合計宣告展開大小 16 GiB，以及 `MANIFEST.txt` 16 MiB。
 4. **常駐服務（需要時）**：
    ```zsh
    scripts/create-signing-identity.sh      # 建立簽章身分，只需一次

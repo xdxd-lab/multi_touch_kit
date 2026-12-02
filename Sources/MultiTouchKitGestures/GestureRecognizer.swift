@@ -324,12 +324,11 @@ public struct GestureRecognizer: Sendable {
                                         downIDs: [UInt64], at time: Double) -> [GestureEvent] {
         var total = total
         var samples = samples
-        var lostSince = lostSince
         var events: [GestureEvent] = []
         // 一指暫時離開時用剩下的手指繼續，並接上新落下的手指（最多兩指）
         var tracked = ids.filter { down[$0] != nil }
         for id in downIDs where tracked.count < 2 && !tracked.contains(id) && !ids.contains(id) { tracked.append(id) }
-        if tracked.count >= 2 { lostSince = nil } else if lostSince == nil { lostSince = time }
+        // 下一個 frame 可能已經恢復兩指，仍須用原本的一指離開時間判斷逾時。
         let tooLong = lostSince.map { time - $0 > configuration.scrollFingerLossTolerance } ?? false
         if tracked.isEmpty || tooLong {
             events.append(.scroll(dx: 0, dy: 0, phase: .ended))
@@ -347,7 +346,8 @@ public struct GestureRecognizer: Sendable {
                 total.y += c.y - last.y
             }
             samples = trimmed(samples + [Sample(time: time, point: total)], now: time)
-            state = .scroll(ids: tracked, last: c, total: total, samples: samples, lostSince: lostSince)
+            state = .scroll(ids: tracked, last: c, total: total, samples: samples,
+                            lostSince: tracked.count == 2 ? nil : lostSince ?? time)
         }
         return events
     }
