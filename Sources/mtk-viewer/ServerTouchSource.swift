@@ -45,14 +45,21 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     /// Runs a short calibration-store operation only while a hello-backed connection and device
     /// are still live. Serializing this gate with disconnect cleanup prevents stale devices being
     /// treated as the simulated 0/0 device during a reset.
-    func withCurrentDevice<T>(_ body: @escaping @Sendable (MultiTouchDeviceInfo) throws -> T) throws -> T? {
+    func withCurrentDevice<T>(matching expected: MultiTouchDeviceInfo,
+                              _ body: @escaping @Sendable (MultiTouchDeviceInfo) throws -> T) throws -> T? {
         let operation = { () throws -> T? in
             guard !self.disconnected, self.startupStateStorage.wrapped == .connected,
-                  let device = self.devices.wrapped.first(where: { $0.vendorID != 0 || $0.productID != 0 }) else { return nil }
+                  let device = self.devices.wrapped.first(where: { $0.vendorID != 0 || $0.productID != 0 }),
+                  Self.sameCalibrationIdentity(device, expected) else { return nil }
             return try body(device)
         }
         if DispatchQueue.getSpecific(key: queueKey) != nil { return try operation() }
         return try queue.sync(execute: operation)
+    }
+
+    private static func sameCalibrationIdentity(_ lhs: MultiTouchDeviceInfo, _ rhs: MultiTouchDeviceInfo) -> Bool {
+        lhs.id == rhs.id && lhs.vendorID == rhs.vendorID && lhs.productID == rhs.productID
+            && lhs.serialNumber == rhs.serialNumber && lhs.locationID == rhs.locationID
     }
 
     private init(url: URL) {

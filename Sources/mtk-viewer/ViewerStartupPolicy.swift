@@ -28,10 +28,18 @@ enum ViewerStartupPolicy {
         return .directHID
     }
 
-    static func calibrationDevice(simulate: Bool, serverState: ServerState,
+    static func calibrationDevice(sourceChoice: SourceChoice, serverState: ServerState,
                                   devices: [MultiTouchDeviceInfo]) -> MultiTouchDeviceInfo? {
-        if simulate { return SimulatedTouchSource.deviceInfo }
-        guard serverState == .connected else { return nil }
-        return devices.first { $0.vendorID != 0 || $0.productID != 0 }
+        switch sourceChoice {
+        case .simulated:
+            return SimulatedTouchSource.deviceInfo
+        case .directHID:
+            return devices.first { $0.vendorID != 0 || $0.productID != 0 }
+        case .server:
+            guard serverState == .connected else { return nil }
+            return devices.first { $0.vendorID != 0 || $0.productID != 0 }
+        case .failExplicitServer:
+            return nil
+        }
     }
 }

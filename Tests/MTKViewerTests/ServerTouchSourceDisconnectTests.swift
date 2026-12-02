@@ -175,7 +175,7 @@ private final class LoopbackFixture: @unchecked Sendable {
             notified.signal()
         }
         #expect(source.connectedDevices.count == 1)
-        #expect(try source.withCurrentDevice { $0.id } == 7)
+        #expect(try source.withCurrentDevice(matching: source.connectedDevices[0]) { $0.id } == 7)
         try fixture.send("continue")
         #expect(received.wait(timeout: .now() + 2) == .success)
         source.queue.sync {
@@ -247,7 +247,7 @@ private final class LoopbackFixture: @unchecked Sendable {
         #expect(ViewerStartupPolicy.sourceChoice(simulate: false, explicitServer: false,
                                                   calibrationRequested: true,
                                                   serverState: source.startupState) == .server)
-        #expect(ViewerStartupPolicy.calibrationDevice(simulate: false,
+        #expect(ViewerStartupPolicy.calibrationDevice(sourceChoice: .server,
                                                        serverState: source.startupState,
                                                        devices: source.connectedDevices) == nil)
 
@@ -257,7 +257,7 @@ private final class LoopbackFixture: @unchecked Sendable {
         let storeURL = directory.appendingPathComponent("calibration.json")
         let sentinel = Data("must-not-change".utf8)
         try sentinel.write(to: storeURL)
-        let result = try source.withCurrentDevice { device in
+        let result = try source.withCurrentDevice(matching: SimulatedTouchSource.deviceInfo) { device in
             try TouchCalibrationStore(url: storeURL).remove(for: device)
         }
         #expect(result == nil)
@@ -272,7 +272,7 @@ private final class LoopbackFixture: @unchecked Sendable {
         #expect(source.startupState == .connected)
         #expect(source.connectedDevices.count == 1)
         #expect(source.connectedDevices[0].vendorID == 0 && source.connectedDevices[0].productID == 0)
-        #expect(ViewerStartupPolicy.calibrationDevice(simulate: false, serverState: source.startupState,
+        #expect(ViewerStartupPolicy.calibrationDevice(sourceChoice: .server, serverState: source.startupState,
                                                        devices: source.connectedDevices) == nil)
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -281,11 +281,54 @@ private final class LoopbackFixture: @unchecked Sendable {
         let storeURL = directory.appendingPathComponent("calibration.json")
         let sentinel = Data("must-survive-zero-zero".utf8)
         try sentinel.write(to: storeURL)
-        let result = try source.withCurrentDevice { device in
+        let result = try source.withCurrentDevice(matching: source.connectedDevices[0]) { device in
             try TouchCalibrationStore(url: storeURL).remove(for: device)
         }
         #expect(result == nil)
         #expect(try Data(contentsOf: storeURL) == sentinel)
+        source.stop()
+        fixture.stop()
+        #expect(fixture.waitForExit(timeout: 3))
+    }
+
+    @Test func resetRejectsDeviceIdentityChangeBetweenSelectionAndStoreOperation() throws {
+        let fixture = try LoopbackFixture()
+        defer { fixture.stop() }
+        let source = try #require(ServerTouchSource.connect(to: fixture.url, timeout: 2))
+        let selectedA = try #require(source.connectedDevices.first)
+        let deviceB = MultiTouchDeviceInfo(id: 8, vendorID: 0x1234, productID: 0x5678,
+                                           manufacturer: "fixture", product: "panel B", serialNumber: "B",
+                                           locationID: 2, maxContacts: 10, slotsPerReport: 10,
+                                           physicalWidthMillimeters: nil, physicalHeightMillimeters: nil,
+                                           hasScanTime: false, exclusive: false)
+        source.queue.sync {
+            source.handle("""
+            {"type":"device","event":"removed","device":{"id":7,"vendorId":8746,"productId":1,"product":"panel A"}}
+            """)
+            source.handle("""
+            {"type":"device","event":"added","device":{"id":8,"vendorId":4660,"productId":22136,"serial":"B","locationId":2,"product":"panel B"}}
+            """)
+        }
+        #expect(source.connectedDevices.map(\.id) == [deviceB.id])
+        #expect(source.connectedDevices.first?.serialNumber == deviceB.serialNumber)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = TouchCalibrationStore(url: directory.appendingPathComponent("calibration.json"))
+        func entry(_ info: MultiTouchDeviceInfo) -> TouchCalibrationStore.Entry {
+            TouchCalibrationStore.Entry(device: .init(info), displayEDID: nil, displayName: nil,
+                                        calibration: .identity, samples: [], errorBefore: 1, errorAfter: 0)
+        }
+        try store.save(entry(selectedA))
+        try store.save(entry(deviceB))
+        #expect(store.entries().count == 2)
+
+        let result = try source.withCurrentDevice(matching: selectedA) { current in
+            try store.remove(for: current)
+        }
+        #expect(result == nil)
+        #expect(store.entries().count == 2)
         source.stop()
         fixture.stop()
         #expect(fixture.waitForExit(timeout: 3))

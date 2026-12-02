@@ -148,7 +148,7 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
         }
         if calibrate || calibrateReset {
             let device = ViewerStartupPolicy.calibrationDevice(
-                simulate: simulate, serverState: serverSource?.startupState ?? .unavailable,
+                sourceChoice: startupChoice, serverState: serverSource?.startupState ?? .unavailable,
                 devices: source.connectedDevices)
             guard let device else {
                 print("找不到觸控螢幕：沒有接上，或被其他程式獨占（例如 Unity，或沒有開 WebSocket 的 mtk-server）。請關閉該程式後再試")
@@ -158,16 +158,16 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
             if calibrateReset {
                 if let server = source as? ServerTouchSource {
                     do {
-                        guard let result = try server.withCurrentDevice({ device -> (Int, String) in
+                        guard let result = try server.withCurrentDevice(matching: device, { currentDevice -> (Int, String, String) in
                             let store = TouchCalibrationStore()
-                            return (try store.remove(for: device), store.url.path)
+                            return (try store.remove(for: currentDevice), store.url.path, currentDevice.product)
                         }) else {
-                            print("mtk-server 已中斷或沒有回報觸控裝置；未修改校正資料")
+                            print("mtk-server 已中斷、裝置身分已變更或沒有有效裝置；未修改校正資料")
                             source.stop()
                             exit(1)
                         }
-                        print(result.0 > 0 ? "已刪除 \(device.product) 的觸控校正（\(result.1)）；執行中的 mtk-server 會在 2 秒內停止套用"
-                                           : "\(device.product) 沒有觸控校正")
+                        print(result.0 > 0 ? "已刪除 \(result.2) 的觸控校正（\(result.1)）；執行中的 mtk-server 會在 2 秒內停止套用"
+                                           : "\(result.2) 沒有觸控校正")
                         source.stop()
                         exit(0)
                     } catch {
