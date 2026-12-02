@@ -140,6 +140,7 @@ private final class LoopbackFixture: @unchecked Sendable {
         #expect(received.wait(timeout: .now() + 1) == .success)
         try fixture.send("close")
         #expect(received.wait(timeout: .now() + 2) == .success)
+        source.queue.sync {} // 等 finishConnection 呼叫 handler 後清空 devices。
         #expect(events.all.map { $0.touches.map(\.phase) } == [[.began, .began], [.moved, .ended], [.cancelled]])
         #expect(events.all.map { $0.touches.map(\.id) } == [[42, 43], [42, 43], [42]])
         #expect(events.all.map(\.sequence) == [1, 2, 3])
