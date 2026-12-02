@@ -30,7 +30,7 @@ def _check_build_group_after_leader_exit(process):
     if not process_group_exists(process.pid):
         return
     failures = _cleanup_build_group(process)
-    cleanup = "; ".join(failures) if failures else "surviving descendants terminated and reaped"
+    cleanup = "; ".join(failures) if failures else "surviving descendants terminated; process group no longer exists"
     raise CheckFailure(f"release build leader exited while its process group still had descendants; {cleanup}")
 
 
@@ -60,9 +60,18 @@ def _build_release(root, deadline):
             failures = _cleanup_build_group(process)
             log.seek(0)
             output = log.read().decode("utf-8", errors="replace")[-4000:]
-            details = "; ".join(failures) if failures else "process group killed and reaped"
+            details = "; ".join(failures) if failures else "process group no longer exists after cleanup"
             raise CheckFailure(f"release build exceeded {timeout:.1f}s; {details}\n{output}")
-        _check_build_group_after_leader_exit(process)
+        try:
+            _check_build_group_after_leader_exit(process)
+        except CheckFailure as cleanup_error:
+            if process.returncode == 0:
+                raise
+            log.seek(0)
+            output = log.read().decode("utf-8", errors="replace")[-4000:]
+            raise CheckFailure(
+                f"release build failed with status {process.returncode}; {cleanup_error}\n{output}"
+            ) from cleanup_error
         if process.returncode != 0:
             log.seek(0)
             output = log.read().decode("utf-8", errors="replace")[-4000:]
