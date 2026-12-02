@@ -46,6 +46,8 @@ def send_json(value):
 
 try:
     send_json({"type": "hello", "server": "test", "devices": [{"id": 7, "product": "fixture"}]})
+    if "--close-after-hello" in sys.argv:
+        raise SystemExit(0)
     read_command()
     send_json({"type": "frame", "device": 7, "seq": 1, "t": 1, "touches": [
         {"id": 42, "cid": 1, "phase": "began", "x": 0.25, "y": 0.5, "rx": 1, "ry": 2},

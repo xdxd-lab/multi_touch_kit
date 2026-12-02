@@ -10,11 +10,15 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     private let queueKey = DispatchSpecificKey<UInt8>()
     let url: URL
     private let _frameHandler = Locked<(@Sendable (TouchFrame) -> Void)?>(nil)
+    private let _disconnectHandler = Locked<(@Sendable () -> Void)?>(nil)
     private let devices = Locked<[MultiTouchDeviceInfo]>([])
     /// 只在來源佇列上維護；僅保留已交付給接收端的活躍觸點。
     private var activeTouches: [Int: [UInt64: Touch]] = [:]
     private var lastSequences: [Int: UInt64] = [:]
     private var disconnected = false
+    /// 只在來源 queue 存取；人工 stop 不會設為 true。
+    private var transportFailurePending = false
+    private var disconnectNotificationDelivered = false
     private let helloReceived = DispatchSemaphore(value: 0)
     /// stop() 在主執行緒、receive 的回呼在 URLSession 的佇列上存取
     private let connection = Locked<(task: URLSessionWebSocketTask, session: URLSession)?>(nil)
@@ -22,6 +26,15 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     var frameHandler: (@Sendable (TouchFrame) -> Void)? {
         get { _frameHandler.wrapped }
         set { _frameHandler.wrapped = newValue }
+    }
+
+    var disconnectHandler: (@Sendable () -> Void)? {
+        get { _disconnectHandler.wrapped }
+        set {
+            _disconnectHandler.wrapped = newValue
+            guard newValue != nil else { return }
+            queue.async { [weak self] in self?.deliverDisconnectIfReady() }
+        }
     }
 
     var connectedDevices: [MultiTouchDeviceInfo] { devices.wrapped }
@@ -52,8 +65,8 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
 
     func stop() {
         // 在來源佇列序列化結束狀態、觸點取消及連線資源釋放。
-        if DispatchQueue.getSpecific(key: queueKey) == nil { queue.sync { finishConnection() } }
-        else { finishConnection() }
+        if DispatchQueue.getSpecific(key: queueKey) == nil { queue.sync { finishConnection(notifyDisconnect: false) } }
+        else { finishConnection(notifyDisconnect: false) }
     }
 
     private func receive() {
@@ -69,7 +82,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
             case .success:
                 receive()
             case .failure:
-                queue.async { self.finishConnection() }
+                queue.async { self.finishConnection(notifyDisconnect: true) }
             }
         }
     }
@@ -105,9 +118,10 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     }
 
     /// 傳輸失敗與明確 stop 共用此收尾；只由第一個呼叫者完成清理。
-    private func finishConnection() {
+    private func finishConnection(notifyDisconnect: Bool) {
         guard !disconnected else { return }
         disconnected = true
+        transportFailurePending = notifyDisconnect
         let resources = connection.withLock { current in
             defer { current = nil }
             return current
@@ -128,6 +142,16 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
         activeTouches.removeAll()
         lastSequences.removeAll()
         devices.wrapped = []
+        deliverDisconnectIfReady()
+    }
+
+    /// 觸點與裝置清理完成後，才送出保留的一次性傳輸中斷通知。
+    private func deliverDisconnectIfReady() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard transportFailurePending, !disconnectNotificationDelivered,
+              let handler = _disconnectHandler.wrapped else { return }
+        disconnectNotificationDelivered = true
+        handler()
     }
 
     static func device(_ d: [String: Any]) -> MultiTouchDeviceInfo? {

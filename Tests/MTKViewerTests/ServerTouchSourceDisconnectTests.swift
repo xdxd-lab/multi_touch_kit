@@ -4,6 +4,32 @@ import Testing
 import MultiTouchKit
 @testable import mtk_viewer
 
+private final class QueueMarker: @unchecked Sendable {
+    private let key = DispatchSpecificKey<Bool>()
+    func install(on queue: DispatchQueue) { queue.setSpecific(key: key, value: true) }
+    var isCurrent: Bool { DispatchQueue.getSpecific(key: key) == true }
+}
+
+private final class OrderedEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    func append(_ value: String) { lock.lock(); storage.append(value); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return storage }
+}
+
+private final class DisconnectObservation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private var onSourceQueue = false
+    private var devicesEmpty = false
+    func record(onQueue: Bool, empty: Bool) {
+        lock.lock(); calls += 1; onSourceQueue = onQueue; devicesEmpty = empty; lock.unlock()
+    }
+    var snapshot: (Int, Bool, Bool) {
+        lock.lock(); defer { lock.unlock() }; return (calls, onSourceQueue, devicesEmpty)
+    }
+}
+
 private final class TouchEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [TouchFrame] = []
@@ -55,11 +81,11 @@ private final class LoopbackFixture: @unchecked Sendable {
     private var endpoint: URL?
     var url: URL { endpoint! }
 
-    init() throws {
+    init(closeAfterHello: Bool = false) throws {
         let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Tests/MTKViewerTests/websocket_fixture.py")
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-B", script.path]
+        process.arguments = ["-B", script.path] + (closeAfterHello ? ["--close-after-hello"] : [])
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -129,8 +155,22 @@ private final class LoopbackFixture: @unchecked Sendable {
         let source = try #require(ServerTouchSource.connect(to: fixture.url, timeout: 2))
         #expect(source.hasConnectionResources)
         let events = TouchEvents()
+        let order = OrderedEvents()
+        let observation = DisconnectObservation()
+        let queueMarker = QueueMarker()
+        queueMarker.install(on: source.queue)
         let received = DispatchSemaphore(value: 0)
-        source.frameHandler = { frame in events.append(frame); received.signal() }
+        let notified = DispatchSemaphore(value: 0)
+        source.frameHandler = { frame in
+            events.append(frame)
+            order.append("frame:" + frame.touches.map(\.phase.description).joined(separator: ","))
+            received.signal()
+        }
+        source.disconnectHandler = {
+            observation.record(onQueue: queueMarker.isCurrent, empty: source.connectedDevices.isEmpty)
+            order.append("disconnect")
+            notified.signal()
+        }
         #expect(source.connectedDevices.count == 1)
         try fixture.send("continue")
         #expect(received.wait(timeout: .now() + 2) == .success)
@@ -140,7 +180,12 @@ private final class LoopbackFixture: @unchecked Sendable {
         #expect(received.wait(timeout: .now() + 1) == .success)
         try fixture.send("close")
         #expect(received.wait(timeout: .now() + 2) == .success)
+        #expect(notified.wait(timeout: .now() + 1) == .success)
         source.queue.sync {} // 等 finishConnection 呼叫 handler 後清空 devices。
+        #expect(order.all == ["frame:began,began", "frame:moved,ended", "frame:cancelled", "disconnect"])
+        #expect(observation.snapshot.0 == 1)
+        #expect(observation.snapshot.1)
+        #expect(observation.snapshot.2)
         #expect(events.all.map { $0.touches.map(\.phase) } == [[.began, .began], [.moved, .ended], [.cancelled]])
         #expect(events.all.map { $0.touches.map(\.id) } == [[42, 43], [42, 43], [42]])
         #expect(events.all.map(\.sequence) == [1, 2, 3])
@@ -149,7 +194,43 @@ private final class LoopbackFixture: @unchecked Sendable {
         source.queue.sync { source.handle(frameMessage(phase: "moved")) }
         #expect(events.all.count == 3)
         source.stop()
+        source.queue.sync {}
+        #expect(observation.snapshot.0 == 1)
         #expect(fixture.waitForExit(timeout: 3))
+    }
+
+    @Test func observesDisconnectIfHelloWasReceivedBeforeObserverRegistration() throws {
+        let fixture = try LoopbackFixture(closeAfterHello: true)
+        defer { fixture.stop() }
+        let source = try #require(ServerTouchSource.connect(to: fixture.url, timeout: 2))
+        let deadline = DispatchTime.now() + .seconds(2)
+        while source.hasConnectionResources && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(!source.hasConnectionResources)
+        source.queue.sync {}
+        #expect(source.connectedDevices.isEmpty)
+
+        let observation = DisconnectObservation()
+        let marker = QueueMarker()
+        marker.install(on: source.queue)
+        let notified = DispatchSemaphore(value: 0)
+        source.disconnectHandler = {
+            observation.record(onQueue: marker.isCurrent, empty: source.connectedDevices.isEmpty)
+            notified.signal()
+        }
+        #expect(notified.wait(timeout: .now() + 1) == .success)
+        source.queue.sync {}
+        #expect(observation.snapshot.0 == 1)
+        #expect(observation.snapshot.1)
+        #expect(observation.snapshot.2)
+        source.disconnectHandler = { observation.record(onQueue: marker.isCurrent, empty: source.connectedDevices.isEmpty) }
+        source.queue.sync {}
+        #expect(observation.snapshot.0 == 1)
+        source.stop()
+        #expect(fixture.waitForExit(timeout: 3))
+    }
+
+    @Test func disconnectedStatusMessageIsExplicit() {
+        #expect(ViewerStatusMessage.serverDisconnected == "連線中斷，請重新啟動 viewer")
     }
 
     @Test func doesNotSynthesizeForFramesNeverDeliveredToHandler() throws {
@@ -172,8 +253,12 @@ private final class LoopbackFixture: @unchecked Sendable {
         defer { fixture.stop() }
         let source = try #require(ServerTouchSource.connect(to: fixture.url, timeout: 2))
         let events = TouchEvents()
+        let observation = DisconnectObservation()
+        let marker = QueueMarker()
+        marker.install(on: source.queue)
         let received = DispatchSemaphore(value: 0)
         source.frameHandler = { frame in events.append(frame); received.signal() }
+        source.disconnectHandler = { observation.record(onQueue: marker.isCurrent, empty: source.connectedDevices.isEmpty) }
         try fixture.send("continue")
         #expect(received.wait(timeout: .now() + 2) == .success)
         source.stop()
@@ -183,6 +268,9 @@ private final class LoopbackFixture: @unchecked Sendable {
         #expect(events.all.map { $0.touches.map(\.phase) } == [[.began, .began], [.cancelled, .cancelled]])
         #expect(events.all.map { $0.touches.map(\.id) } == [[42, 43], [42, 43]])
         #expect(source.connectedDevices.isEmpty)
+        source.disconnectHandler = { observation.record(onQueue: marker.isCurrent, empty: source.connectedDevices.isEmpty) }
+        source.queue.sync {}
+        #expect(observation.snapshot.0 == 0)
         source.stop()
     }
 }

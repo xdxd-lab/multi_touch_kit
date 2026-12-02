@@ -3,6 +3,10 @@ import AppKit
 import MultiTouchKit
 import MultiTouchKitArt
 
+enum ViewerStatusMessage {
+    static let serverDisconnected = "連線中斷，請重新啟動 viewer"
+}
+
 @main
 @MainActor
 final class ViewerApp: NSObject, NSApplicationDelegate {
@@ -109,6 +113,15 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
             sourceDescription = "直接讀取觸控螢幕"
         }
         source.frameHandler = handler
+        if let server = source as? ServerTouchSource {
+            server.disconnectHandler = {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        ViewerApp.shared?.setStatus(ViewerStatusMessage.serverDisconnected)
+                    }
+                }
+            }
+        }
         self.source = source
         if !simulate {
             do {
