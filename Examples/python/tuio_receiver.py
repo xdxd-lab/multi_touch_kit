@@ -8,61 +8,117 @@ import struct
 import sys
 import time
 
-# 每行立即輸出：被 timeout／管線強制結束時才不會遺失緩衝中的輸出
-sys.stdout.reconfigure(line_buffering=True)
 
-port = int(sys.argv[1]) if len(sys.argv) > 1 else 3333
-duration = float(sys.argv[2]) if len(sys.argv) > 2 else 0
-
-
-def osc_string(data, i):
-    end = data.index(b"\0", i)
-    return data[i:end].decode(), (end + 4) & ~3
+MAX_BUNDLE_DEPTH = 16
+BUNDLE_HEADER = b"#bundle\0"
+CURSOR_ADDRESS = "/tuio/2Dcur"
 
 
-def osc_message(data):
-    address, i = osc_string(data, 0)
-    tags, i = osc_string(data, i)
+class OSCDecodeError(ValueError):
+    """The datagram is malformed or outside the supported OSC subset."""
+
+
+def osc_string(data, offset, limit):
+    end = data.find(b"\0", offset, limit)
+    if end < 0:
+        raise OSCDecodeError("missing OSC string terminator")
+    next_offset = (end + 4) & ~3
+    if next_offset > limit or any(data[end + 1:next_offset]):
+        raise OSCDecodeError("invalid OSC string padding")
+    try:
+        return data[offset:end].decode("utf-8"), next_offset
+    except UnicodeDecodeError as exc:
+        raise OSCDecodeError("invalid OSC string encoding") from exc
+
+
+def osc_message(data, offset, limit):
+    address, offset = osc_string(data, offset, limit)
+    tags, offset = osc_string(data, offset, limit)
+    if not address.startswith("/") or not tags.startswith(","):
+        raise OSCDecodeError("invalid OSC address or type tags")
     args = []
     for tag in tags[1:]:
-        if tag == "i":
-            args.append(struct.unpack(">i", data[i:i + 4])[0]); i += 4
-        elif tag == "f":
-            args.append(struct.unpack(">f", data[i:i + 4])[0]); i += 4
-        elif tag == "s":
-            value, i = osc_string(data, i); args.append(value)
+        if tag == "s":
+            value, offset = osc_string(data, offset, limit)
+        elif tag in ("i", "f"):
+            if limit - offset < 4:
+                raise OSCDecodeError("truncated OSC argument")
+            value = struct.unpack_from(">" + tag, data, offset)[0]
+            offset += 4
+        else:
+            raise OSCDecodeError("unsupported OSC argument type")
+        args.append(value)
+    if offset != limit:
+        raise OSCDecodeError("trailing OSC message bytes")
+    if address == CURSOR_ADDRESS and args:
+        if args[0] == "alive" and any(type(value) is not int for value in args[1:]):
+            raise OSCDecodeError("invalid TUIO alive arguments")
+        if args[0] == "set" and tags != ",sifffff":
+            raise OSCDecodeError("invalid TUIO set arguments")
     return address, args
 
 
 def osc_packet(data):
-    if not data.startswith(b"#bundle\0"):
-        return [osc_message(data)]
-    i, out = 16, []
-    while i < len(data):
-        size = struct.unpack(">i", data[i:i + 4])[0]
-        out += osc_packet(data[i + 4:i + 4 + size])
-        i += 4 + size
-    return out
+    messages = []
+
+    def read(offset, limit, depth):
+        if not data.startswith(BUNDLE_HEADER, offset, limit):
+            messages.append(osc_message(data, offset, limit))
+            return
+        if depth >= MAX_BUNDLE_DEPTH or limit - offset < 16:
+            raise OSCDecodeError("invalid OSC bundle header or nesting depth")
+        offset += 16
+        while offset < limit:
+            if limit - offset < 4:
+                raise OSCDecodeError("truncated OSC element length")
+            size = struct.unpack_from(">I", data, offset)[0]
+            offset += 4
+            if size == 0 or size % 4 or size > limit - offset:
+                raise OSCDecodeError("invalid OSC element length")
+            read(offset, offset + size, depth + 1)
+            offset += size
+
+    read(0, len(data), 0)
+    return messages
 
 
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-sock.bind(("127.0.0.1", port))
-sock.settimeout(0.5)
-print(f"等待 TUIO 127.0.0.1:{port} …")
-end = time.time() + duration if duration else None
-bundles = 0
-alive_max = 0
-while end is None or time.time() < end:
-    try:
-        data, _ = sock.recvfrom(65535)
-    except socket.timeout:
-        continue
-    bundles += 1
-    for address, args in osc_packet(data):
-        if args and args[0] == "alive":
-            alive_max = max(alive_max, len(args) - 1)
-            if duration == 0:
-                print(f"alive {args[1:]}")
-        elif args and args[0] == "set" and duration == 0:
-            print(f"  set s_id={args[1]} x={args[2]:.3f} y={args[3]:.3f}")
-print(f"共收到 {bundles} 個 bundle，最多同時 {alive_max} 個 cursor")
+def receive(sock, duration):
+    end = time.monotonic() + duration if duration else None
+    bundles = 0
+    alive_max = 0
+    while end is None or time.monotonic() < end:
+        try:
+            data, _ = sock.recvfrom(65535)
+        except socket.timeout:
+            continue
+        try:
+            messages = osc_packet(data)
+        except OSCDecodeError:
+            continue
+        bundles += 1
+        for address, args in messages:
+            if address != CURSOR_ADDRESS or not args:
+                continue
+            if args[0] == "alive":
+                alive_max = max(alive_max, len(args) - 1)
+                if duration == 0:
+                    print(f"alive {args[1:]}")
+            elif args[0] == "set" and duration == 0:
+                print(f"  set s_id={args[1]} x={args[2]:.3f} y={args[3]:.3f}")
+    print(f"共收到 {bundles} 個 bundle，最多同時 {alive_max} 個 cursor")
+
+
+def main():
+    # 被 timeout 或管線結束前立即輸出。
+    sys.stdout.reconfigure(line_buffering=True)
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 3333
+    duration = float(sys.argv[2]) if len(sys.argv) > 2 else 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", port))
+        sock.settimeout(0.5)
+        print(f"等待 TUIO 127.0.0.1:{sock.getsockname()[1]} …")
+        receive(sock, duration)
+
+
+if __name__ == "__main__":
+    main()
