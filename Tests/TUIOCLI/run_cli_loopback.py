@@ -2,7 +2,6 @@
 """Bounded synthetic, release-build, and live CLI loopback verification."""
 import argparse
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -10,7 +9,11 @@ import time
 import unittest
 from pathlib import Path
 
+from harness_environment import child_environment
+from process_group import cleanup_process_group, process_group_exists
 from test_release_server import CheckFailure, run as run_release_cli
+import test_harness_environment
+import test_process_group_cleanup
 import test_snapshot_predicate
 
 BUILD_TIMEOUT = float(os.environ.get("MTK_TUIO_BUILD_TIMEOUT", "300"))
@@ -19,69 +22,47 @@ BUILD_TERM_TIMEOUT = 2.0
 BUILD_KILL_WAIT_TIMEOUT = 2.0
 
 
-def _kill_group_and_wait(process):
-    failures = []
-    pgid = process.pid
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except OSError as error:
-        failures.append(f"could not TERM build process group {pgid}: {error}")
-    try:
-        process.wait(timeout=BUILD_TERM_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        # Also kill descendants if the swift build leader exited but a child remained.
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError as error:
-        failures.append(f"could not KILL build process group {pgid}: {error}")
-    try:
-        process.wait(timeout=BUILD_KILL_WAIT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        failures.append(f"SIGKILL sent to build group {pgid}, but wait timed out")
+def _cleanup_build_group(process):
+    return cleanup_process_group(process, BUILD_TERM_TIMEOUT, BUILD_KILL_WAIT_TIMEOUT)
 
-    group_deadline = time.monotonic() + BUILD_KILL_WAIT_TIMEOUT
-    while time.monotonic() < group_deadline:
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            break
-        except OSError:
-            break
-        time.sleep(0.05)
-    else:
-        failures.append(f"build process group {pgid} remained after SIGKILL")
-    return failures
+
+def _check_build_group_after_leader_exit(process):
+    if not process_group_exists(process.pid):
+        return
+    failures = _cleanup_build_group(process)
+    cleanup = "; ".join(failures) if failures else "surviving descendants terminated and reaped"
+    raise CheckFailure(f"release build leader exited while its process group still had descendants; {cleanup}")
 
 
 def _run_synthetic_tests():
-    suite = unittest.defaultTestLoader.loadTestsFromModule(test_snapshot_predicate)
+    suite = unittest.TestSuite([
+        unittest.defaultTestLoader.loadTestsFromModule(test_snapshot_predicate),
+        unittest.defaultTestLoader.loadTestsFromModule(test_harness_environment),
+        unittest.defaultTestLoader.loadTestsFromModule(test_process_group_cleanup),
+    ])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return result.wasSuccessful()
 
 
-def _build_release(root, env, deadline):
+def _build_release(root, deadline):
     remaining = deadline - time.monotonic()
     timeout = min(BUILD_TIMEOUT, remaining)
     if timeout <= 0:
         raise CheckFailure("overall test deadline expired before release build")
     command = ["swift", "build", "-c", "release", "--product", "mtk-server", "--disable-sandbox"]
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen(command, cwd=root, env=child_environment(), stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=subprocess.STDOUT, close_fds=True,
                                    start_new_session=True)
         try:
             process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            failures = _kill_group_and_wait(process)
+            failures = _cleanup_build_group(process)
             log.seek(0)
             output = log.read().decode("utf-8", errors="replace")[-4000:]
             details = "; ".join(failures) if failures else "process group killed and reaped"
             raise CheckFailure(f"release build exceeded {timeout:.1f}s; {details}\n{output}")
+        _check_build_group_after_leader_exit(process)
         if process.returncode != 0:
             log.seek(0)
             output = log.read().decode("utf-8", errors="replace")[-4000:]
@@ -95,13 +76,10 @@ def main():
     root = Path(args.root).resolve()
     started = time.monotonic()
     deadline = started + TOTAL_TIMEOUT
-    env = os.environ.copy()
-    env["MTK_CALIBRATION"] = "off"
-
     if not _run_synthetic_tests():
         return 1
     try:
-        _build_release(root, env, deadline)
+        _build_release(root, deadline)
         binary = root / ".build/release/mtk-server"
         status = run_release_cli(str(binary), total_deadline=deadline)
     except CheckFailure as error:

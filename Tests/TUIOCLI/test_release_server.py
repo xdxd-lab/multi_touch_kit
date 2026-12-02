@@ -2,13 +2,15 @@
 """Exercise the release mtk-server CLI and its periodic TUIO snapshots on loopback only."""
 import argparse
 import os
-import signal
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+
+from harness_environment import child_environment
+from process_group import cleanup_process_group, process_group_exists
 
 STARTUP_TIMEOUT = 3.0
 SNAPSHOT_WINDOW = 8.5
@@ -118,27 +120,22 @@ def has_repeated_idle_snapshots(packets):
 
 
 def stop_and_wait(process):
-    cleanup_failure = None
-    if process.poll() is None:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=TERMINATE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except OSError as error:
-                cleanup_failure = f"could not SIGKILL mtk-server process group: {error}"
-            try:
-                process.wait(timeout=KILL_WAIT_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                timeout_failure = f"SIGKILL sent, but wait still timed out after {KILL_WAIT_TIMEOUT:.1f}s"
-                cleanup_failure = f"{cleanup_failure}; {timeout_failure}" if cleanup_failure else timeout_failure
-    return process.returncode, cleanup_failure
+    leader_was_running = process.poll() is None
+    if not process_group_exists(process.pid):
+        return process.returncode, None
+    cleanup_errors = cleanup_process_group(process, TERMINATE_TIMEOUT, KILL_WAIT_TIMEOUT)
+    if not leader_was_running:
+        cleanup_errors.insert(0, "mtk-server leader exited while its process group still had descendants")
+    return process.returncode, "; ".join(cleanup_errors) if cleanup_errors else None
+
+
+def launch_server(binary, port, stdout):
+    return subprocess.Popen(
+        [binary, "--simulate-pattern", "calibration", "--no-udp", "--no-ws",
+         "--tuio", f"127.0.0.1:{port}"],
+        stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT,
+        env=child_environment(), close_fds=True, start_new_session=True,
+    )
 
 
 def run(binary, total_deadline=None):
@@ -147,8 +144,6 @@ def run(binary, total_deadline=None):
     receiver.bind(("127.0.0.1", 0))
     receiver.settimeout(0.1)
     port = receiver.getsockname()[1]
-    env = os.environ.copy()
-    env["MTK_CALIBRATION"] = "off"
     log = tempfile.TemporaryFile()
     process = None
     packets = []
@@ -156,12 +151,7 @@ def run(binary, total_deadline=None):
     returncode = None
     try:
         started = time.monotonic()
-        process = subprocess.Popen(
-            [binary, "--simulate-pattern", "calibration", "--no-udp", "--no-ws",
-             "--tuio", f"127.0.0.1:{port}"],
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            env=env, close_fds=True, start_new_session=True,
-        )
+        process = launch_server(binary, port, log)
         first_deadline = started + STARTUP_TIMEOUT
         if total_deadline is not None:
             first_deadline = min(first_deadline, total_deadline)
