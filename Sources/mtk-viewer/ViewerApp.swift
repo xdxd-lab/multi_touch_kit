@@ -126,10 +126,27 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
         }
         source.frameHandler = handler
         if let server = source as? ServerTouchSource {
+            server.deviceListHandler = { devices in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        ViewerApp.shared?.calibrationView?.reconcileDevices(devices)
+                    }
+                }
+            }
             server.disconnectHandler = {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        ViewerApp.shared?.calibrationView?.invalidateSession("mtk-server 連線中斷")
                         ViewerApp.shared?.setStatus(ViewerStatusMessage.serverDisconnected)
+                    }
+                }
+            }
+        } else if let manager = source as? MultiTouchManager {
+            manager.deviceHandler = { event in
+                guard case .removed(let device) = event else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        ViewerApp.shared?.calibrationView?.deviceWasRemoved(device)
                     }
                 }
             }
@@ -189,7 +206,33 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
                 }
             }
             let match = DisplayLocator.resolve(selector, panel: device)
-            calibrationView = CalibrationView(context: .init(device: device, display: match?.display, sourceDescription: sourceDescription))
+            let storeURL = TouchCalibrationStore.defaultURL
+            let saveEntryIfCurrent: (TouchCalibrationStore.Entry) throws -> Bool = { entry in
+                if let server = source as? ServerTouchSource {
+                    return try server.withCurrentDevice(matching: device) { _ in
+                        try TouchCalibrationStore(url: storeURL).save(entry)
+                        return true
+                    } ?? false
+                }
+                if let manager = source as? MultiTouchManager {
+                    return try manager.queue.sync {
+                        guard manager.connectedDevices.contains(where: { CalibrationSession.sameIdentity($0, device) }) else {
+                            return false
+                        }
+                        try TouchCalibrationStore(url: storeURL).save(entry)
+                        return true
+                    }
+                }
+                guard source.connectedDevices.contains(where: { CalibrationSession.sameIdentity($0, device) }) else {
+                    return false
+                }
+                try TouchCalibrationStore(url: storeURL).save(entry)
+                return true
+            }
+            calibrationView = CalibrationView(context: .init(
+                device: device, display: match?.display, sourceDescription: sourceDescription,
+                saveEntryIfCurrent: saveEntryIfCurrent,
+                storeURL: storeURL))
         }
 
         var screen = NSScreen.main ?? NSScreen.screens[0]

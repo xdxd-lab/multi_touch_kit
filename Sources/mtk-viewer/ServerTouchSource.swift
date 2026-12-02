@@ -11,6 +11,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     let url: URL
     private let _frameHandler = Locked<(@Sendable (TouchFrame) -> Void)?>(nil)
     private let _disconnectHandler = Locked<(@Sendable () -> Void)?>(nil)
+    private let _deviceListHandler = Locked<(@Sendable ([MultiTouchDeviceInfo]) -> Void)?>(nil)
     private let devices = Locked<[MultiTouchDeviceInfo]>([])
     private let startupStateStorage = Locked<ViewerStartupPolicy.ServerState>(.unavailable)
     /// 只在來源佇列上維護；僅保留已交付給接收端的活躍觸點。
@@ -35,6 +36,18 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
             _disconnectHandler.wrapped = newValue
             guard newValue != nil else { return }
             queue.async { [weak self] in self?.deliverDisconnectIfReady() }
+        }
+    }
+
+    var deviceListHandler: (@Sendable ([MultiTouchDeviceInfo]) -> Void)? {
+        get { _deviceListHandler.wrapped }
+        set {
+            _deviceListHandler.wrapped = newValue
+            guard let newValue else { return }
+            queue.async { [weak self] in
+                guard let self else { return }
+                newValue(self.devices.wrapped)
+            }
         }
     }
 
@@ -117,6 +130,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
         case "hello":
             devices.wrapped = (message["devices"] as? [[String: Any]] ?? []).compactMap(Self.device)
             startupStateStorage.wrapped = .connected
+            publishDeviceList()
             helloReceived.signal()
         case "device":
             guard let info = (message["device"] as? [String: Any]).flatMap(Self.device) else { return }
@@ -124,6 +138,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
                 list.removeAll { $0.id == info.id }
                 if message["event"] as? String != "removed" { list.append(info) }
             }
+            publishDeviceList()
         case "frame":
             guard let deliver = frameHandler, let frame = Self.frame(message) else { return }
             var active = activeTouches[frame.deviceID, default: [:]]
@@ -168,7 +183,13 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
         activeTouches.removeAll()
         lastSequences.removeAll()
         devices.wrapped = []
+        publishDeviceList()
         deliverDisconnectIfReady()
+    }
+
+    private func publishDeviceList() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        _deviceListHandler.wrapped?(devices.wrapped)
     }
 
     /// 觸點與裝置清理完成後，才送出保留的一次性傳輸中斷通知。
