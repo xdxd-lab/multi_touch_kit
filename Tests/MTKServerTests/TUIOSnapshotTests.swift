@@ -44,6 +44,12 @@ private final class LoopbackReceiver {
 }
 
 @Suite struct TUIOSnapshotTests {
+    @Test func serverSourceNameUsesHostAndFallsBackSafely() {
+        #expect(serverTUIOSource(hostname: "studio.local") == "MultiTouchKit@studio.local")
+        #expect(serverTUIOSource(hostname: nil) == "MultiTouchKit@localhost")
+        #expect(serverTUIOSource(hostname: "  ") == "MultiTouchKit@localhost")
+    }
+
     private let address = "/tuio/2Dcur"
     private let interval: DispatchTimeInterval = .milliseconds(100)
 
