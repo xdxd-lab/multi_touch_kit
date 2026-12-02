@@ -11,7 +11,7 @@ import tempfile
 import time
 
 STARTUP_TIMEOUT = 3.0
-SNAPSHOT_WINDOW = 3.3
+SNAPSHOT_WINDOW = 8.5
 TERMINATE_TIMEOUT = 2.0
 KILL_WAIT_TIMEOUT = 2.0
 
@@ -87,36 +87,61 @@ def parse_bundle(data, arrived_at):
             "alive": alive, "sets": sets, "fseq": fseq}
 
 
-def is_idle_periodic_snapshot(packets, index, first_at):
-    packet = packets[index]
-    if packet["source"] is None or packet["alive"] != [] or packet["sets"] or packet["fseq"] is None:
+def next_fseq(value):
+    return 1 if value == 0x7FFFFFFF else value + 1
+
+
+def is_idle_periodic_snapshot(packets, index):
+    """Accept empty snapshots only when the prior received bundle proves no touch change."""
+    if index <= 0 or index >= len(packets):
         return False
-    offset = packet["at"] - first_at
-    nearest_second = round(offset)
-    if nearest_second < 1 or abs(offset - nearest_second) > 0.15:
+    previous, packet = packets[index - 1], packets[index]
+    if (not packet["source"] or packet["source"] != previous["source"]
+            or packet["alive"] != [] or packet["sets"] or packet["fseq"] is None):
         return False
-    if index == 0 or index + 1 == len(packets):
+    if (previous["alive"] != [] or previous["sets"] or previous["fseq"] is None):
         return False
-    previous, following = packets[index - 1], packets[index + 1]
-    # Calibration simulation emits ordinary frames every 8 ms only while a contact is present.
-    # An idle timer packet is isolated between touch transitions, with both gaps well above 125 Hz.
-    if packet["at"] - previous["at"] <= 0.04 or following["at"] - packet["at"] <= 0.04:
-        return False
-    return previous["alive"] == [] and previous["sets"] == []
+    return packet["fseq"] == next_fseq(previous["fseq"])
+
+
+def has_repeated_idle_snapshots(packets):
+    candidates = [packet for index, packet in enumerate(packets)
+                  if is_idle_periodic_snapshot(packets, index)]
+    for index, first in enumerate(candidates):
+        for second in candidates[index + 1:]:
+            gap = second["at"] - first["at"]
+            # The calibration pattern is active at alternate one-second timer ticks.
+            # A single dropped empty snapshot can therefore leave a four-second gap.
+            if 1.7 <= gap <= 2.3 or 3.7 <= gap <= 4.3:
+                return True
+    return False
 
 
 def stop_and_wait(process):
+    cleanup_failure = None
     if process.poll() is None:
-        process.send_signal(signal.SIGTERM)
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         try:
             process.wait(timeout=TERMINATE_TIMEOUT)
         except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=KILL_WAIT_TIMEOUT)
-    return process.returncode
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                cleanup_failure = f"could not SIGKILL mtk-server process group: {error}"
+            try:
+                process.wait(timeout=KILL_WAIT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                timeout_failure = f"SIGKILL sent, but wait still timed out after {KILL_WAIT_TIMEOUT:.1f}s"
+                cleanup_failure = f"{cleanup_failure}; {timeout_failure}" if cleanup_failure else timeout_failure
+    return process.returncode, cleanup_failure
 
 
-def run(binary):
+def run(binary, total_deadline=None):
     require(os.path.isfile(binary) and os.access(binary, os.X_OK), f"not an executable: {binary}")
     receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     receiver.bind(("127.0.0.1", 0))
@@ -135,9 +160,11 @@ def run(binary):
             [binary, "--simulate-pattern", "calibration", "--no-udp", "--no-ws",
              "--tuio", f"127.0.0.1:{port}"],
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            env=env, close_fds=True,
+            env=env, close_fds=True, start_new_session=True,
         )
         first_deadline = started + STARTUP_TIMEOUT
+        if total_deadline is not None:
+            first_deadline = min(first_deadline, total_deadline)
         while time.monotonic() < first_deadline and not packets:
             if process.poll() is not None:
                 raise CheckFailure(f"mtk-server exited before the first TUIO packet (status {process.returncode})")
@@ -147,10 +174,12 @@ def run(binary):
                 continue
             require(peer[0] == "127.0.0.1", f"unexpected UDP peer {peer[0]}")
             packets.append(parse_bundle(data, time.monotonic()))
-        require(bool(packets), f"no TUIO packet within {STARTUP_TIMEOUT:.1f}s; possible startup stall in hostname lookup")
+        require(bool(packets), f"no TUIO packet within {STARTUP_TIMEOUT:.1f}s; possible startup stall in hostname lookup or total deadline")
 
         first_at = packets[0]["at"]
         deadline = first_at + SNAPSHOT_WINDOW
+        if total_deadline is not None:
+            deadline = min(deadline, total_deadline)
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise CheckFailure(f"mtk-server exited during capture (status {process.returncode})")
@@ -166,21 +195,26 @@ def run(binary):
         require(bool(complete), "no CLI bundle contained source/alive/set/fseq together")
         require(complete[0]["source"].startswith("MultiTouchKit@"),
                 f"unexpected TUIO source name {complete[0]['source']!r}")
-        idle_snapshots = [p for i, p in enumerate(packets) if is_idle_periodic_snapshot(packets, i, first_at)]
-        pairs = [(a, b) for i, a in enumerate(idle_snapshots) for b in idle_snapshots[i + 1:]
-                 if 1.7 <= b["at"] - a["at"] <= 2.3]
-        require(bool(pairs),
-                "did not observe two empty-alive snapshots about 2 seconds apart in touch-idle gaps; "
-                "ordinary 125 Hz frames do not satisfy the isolation checks")
+        idle_snapshots = [p for i, p in enumerate(packets) if is_idle_periodic_snapshot(packets, i)]
+        require(has_repeated_idle_snapshots(packets),
+                "did not observe repeated fseq-contiguous empty-alive snapshots; "
+                "ordinary 125 Hz frames and release packets do not satisfy this check")
     except Exception as error:
         failure = str(error)
     finally:
-        if process is not None:
-            returncode = stop_and_wait(process)
-        receiver.close()
-        log.seek(0)
-        output = log.read().decode("utf-8", errors="replace")
-        log.close()
+        cleanup_failure = None
+        try:
+            if process is not None:
+                returncode, cleanup_failure = stop_and_wait(process)
+        except Exception as error:
+            cleanup_failure = f"mtk-server cleanup raised {type(error).__name__}: {error}"
+        finally:
+            receiver.close()
+            log.seek(0)
+            output = log.read().decode("utf-8", errors="replace")
+            log.close()
+        if cleanup_failure:
+            failure = f"{failure}; {cleanup_failure}" if failure else cleanup_failure
 
     if failure is None and (returncode != 0 or "已停止" not in output):
         failure = f"SIGTERM did not produce normal server shutdown (status={returncode})"

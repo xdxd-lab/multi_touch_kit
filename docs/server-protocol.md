@@ -38,7 +38,7 @@ scripts/test-tuio-cli-loopback.sh  # 建置本 checkout 的 release mtk-server�
 scripts/test.sh --disable-sandbox  # 完整單元與離線回歸
 ```
 
-第一個腳本只向動態指定的 `127.0.0.1` UDP 埠執行 `mtk-server --simulate-pattern calibration --no-udp --no-ws`，不開觸控硬體或權限。它驗證實際 release CLI 的 source/alive/set/fseq，並在模擬觸點空閒、普通 125 Hz frame 停送的區段，確認約每秒的 empty-alive 快照；腳本最後送 SIGTERM 並檢查正常退出。`scripts/test.sh --filter …` 的快速篩選路徑不會另外執行這個較慢的 CLI 驗證。
+第一個腳本先跑合成快照判定案例，再建置並只向動態指定的 `127.0.0.1` UDP 埠執行 `mtk-server --simulate-pattern calibration --no-udp --no-ws`，不開觸控硬體或權限。它驗證實際 release CLI 的 source/alive/set/fseq，並在模擬觸點空閒、普通 125 Hz frame 停送的區段，確認約每秒的 empty-alive 快照；連續序號與 source 用來排除遺失觸控 burst 後的普通 release 假陽性。預設 build 上限 300 秒、整體上限 600 秒，可用 `MTK_TUIO_BUILD_TIMEOUT` 與 `MTK_TUIO_TEST_TOTAL_TIMEOUT` 調整。腳本最後送 SIGTERM 並檢查正常退出；逾時會終止程序群並等待回收。`scripts/test.sh --filter …` 的快速篩選路徑不會另外執行這個較慢的 CLI 驗證。
 
 `Ctrl+C`、SIGTERM、SIGHUP（關閉終端機）、SIGQUIT 都會先放開手勢按住的滑鼠鍵、釋放裝置再結束。
 

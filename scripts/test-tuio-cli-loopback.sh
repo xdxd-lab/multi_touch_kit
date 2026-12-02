@@ -8,6 +8,7 @@ CACHE_ROOT="/private/tmp/mtk-tuio-cli-loopback-cache-${UID}"
 mkdir -p "$CACHE_ROOT/clang" "$CACHE_ROOT/swift"
 export CLANG_MODULE_CACHE_PATH=${CLANG_MODULE_CACHE_PATH:-"$CACHE_ROOT/clang"}
 export SWIFTPM_MODULECACHE_OVERRIDE=${SWIFTPM_MODULECACHE_OVERRIDE:-"$CACHE_ROOT/swift"}
+export MTK_TUIO_TEST_TOTAL_TIMEOUT=${MTK_TUIO_TEST_TOTAL_TIMEOUT:-600}
+export MTK_TUIO_BUILD_TIMEOUT=${MTK_TUIO_BUILD_TIMEOUT:-300}
 
-swift build -c release --product mtk-server --disable-sandbox
-exec /usr/bin/python3 -B Tests/TUIOCLI/test_release_server.py --binary "$ROOT/.build/release/mtk-server"
+exec /usr/bin/python3 -B Tests/TUIOCLI/run_cli_loopback.py --root "$ROOT"
