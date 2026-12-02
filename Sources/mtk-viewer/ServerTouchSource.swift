@@ -7,9 +7,14 @@ import MultiTouchKit
 /// （`ux`／`uy`，沒有套用校正時就是 `x`／`y`）收集。存檔後 mtk-server 會自動重新載入校正檔。
 final class ServerTouchSource: TouchSource, @unchecked Sendable {
     let queue = DispatchQueue(label: "mtk-viewer.server", qos: .userInteractive)
+    private let queueKey = DispatchSpecificKey<UInt8>()
     let url: URL
     private let _frameHandler = Locked<(@Sendable (TouchFrame) -> Void)?>(nil)
     private let devices = Locked<[MultiTouchDeviceInfo]>([])
+    /// 只在來源佇列上維護；僅保留已交付給接收端的活躍觸點。
+    private var activeTouches: [Int: [UInt64: Touch]] = [:]
+    private var lastSequences: [Int: UInt64] = [:]
+    private var disconnected = false
     private let helloReceived = DispatchSemaphore(value: 0)
     /// stop() 在主執行緒、receive 的回呼在 URLSession 的佇列上存取
     private let connection = Locked<(task: URLSessionWebSocketTask, session: URLSession)?>(nil)
@@ -23,6 +28,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
 
     private init(url: URL) {
         self.url = url
+        queue.setSpecific(key: queueKey, value: 1)
     }
 
     /// 連線並等待 hello；`timeout` 內沒有回應（mtk-server 沒有執行或沒開 WebSocket）時回傳 nil
@@ -44,6 +50,9 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     func start() throws {}
 
     func stop() {
+        // 先在來源佇列送出取消，再取消 URLSession，避免已交付的觸點殘留。
+        if DispatchQueue.getSpecific(key: queueKey) == nil { queue.sync { finishConnection() } }
+        else { finishConnection() }
         guard let (task, session) = connection.withLock({ c in defer { c = nil }; return c }) else { return }
         task.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel()
@@ -62,13 +71,14 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
             case .success:
                 receive()
             case .failure:
-                break  // 連線中斷：校正畫面會顯示沒有觸控
+                queue.async { self.finishConnection() }
             }
         }
     }
 
-    private func handle(_ text: String) {
-        guard let message = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+    func handle(_ text: String) {
+        guard !disconnected,
+              let message = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = message["type"] as? String else { return }
         switch type {
         case "hello":
@@ -81,10 +91,38 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
                 if message["event"] as? String != "removed" { list.append(info) }
             }
         case "frame":
-            if let frame = Self.frame(message) { frameHandler?(frame) }
+            guard let deliver = frameHandler, let frame = Self.frame(message) else { return }
+            var active = activeTouches[frame.deviceID, default: [:]]
+            for touch in frame.touches {
+                if touch.phase.isTerminal { active.removeValue(forKey: touch.id) }
+                else { active[touch.id] = touch }
+            }
+            if active.isEmpty { activeTouches.removeValue(forKey: frame.deviceID) }
+            else { activeTouches[frame.deviceID] = active }
+            lastSequences[frame.deviceID] = frame.sequence
+            deliver(frame)
         default:
             break
         }
+    }
+
+    /// 傳輸失敗與明確 stop 共用此收尾；只由第一個呼叫者完成清理。
+    private func finishConnection() {
+        guard !disconnected else { return }
+        disconnected = true
+        let timestamp = MultiTouchClock.now()
+        for (deviceID, active) in activeTouches.sorted(by: { $0.key < $1.key }) where !active.isEmpty {
+            let touches = active.values.sorted(by: { $0.id < $1.id }).map { touch -> Touch in
+                var cancelled = touch
+                cancelled.phase = .cancelled
+                return cancelled
+            }
+            frameHandler?(TouchFrame(deviceID: deviceID, sequence: (lastSequences[deviceID] ?? 0) &+ 1,
+                                     timestamp: timestamp, scanTime: nil, touches: touches))
+        }
+        activeTouches.removeAll()
+        lastSequences.removeAll()
+        devices.wrapped = []
     }
 
     static func device(_ d: [String: Any]) -> MultiTouchDeviceInfo? {

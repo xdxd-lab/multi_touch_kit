@@ -32,5 +32,6 @@ let package = Package(
         .testTarget(name: "MultiTouchKitGesturesTests", dependencies: ["MultiTouchKitGestures", "MultiTouchKit"]),
         .testTarget(name: "MultiTouchKitCTests", dependencies: ["MultiTouchKitC", "CMultiTouchKit", "MultiTouchKit"]),
         .testTarget(name: "MTKServerTests", dependencies: ["mtk-server", "MultiTouchKit"]),
+        .testTarget(name: "MTKViewerTests", dependencies: ["mtk-viewer", "MultiTouchKit"], exclude: ["websocket_fixture.py"]),
     ]
 )
