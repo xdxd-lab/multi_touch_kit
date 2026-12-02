@@ -130,7 +130,15 @@ public struct TUIOEncoder: Sendable {
         w.endElement()
 
         for t in updated where !t.phase.isTerminal {
-            if onlyChanged && t.phase != .began && t.phase != .moved { continue }
+            if onlyChanged && t.phase != .began && t.phase != .moved {
+                // Stationary frames have no set message, but they are the newest real
+                // position/time sample for the next moved frame. Ignore stale timestamps.
+                if !isSnapshot, t.phase == .stationary,
+                   last[t.id].map({ timestamp > $0.timestamp }) ?? true {
+                    last[t.id] = Sample(x: t.x, y: t.y, timestamp: timestamp, vx: 0, vy: 0)
+                }
+                continue
+            }
             var vx: Float = 0
             var vy: Float = 0
             if isSnapshot {
@@ -140,12 +148,17 @@ public struct TUIOEncoder: Sendable {
                     vy = p.vy
                 }
             } else {
-                if let p = last[t.id], timestamp > p.timestamp {
+                let previous = last[t.id]
+                if let p = previous, timestamp > p.timestamp {
                     let dt = Double(timestamp - p.timestamp) / 1e9
                     vx = Float((t.x - p.x) / dt)
                     vy = Float((t.y - p.y) / dt)
                 }
-                last[t.id] = Sample(x: t.x, y: t.y, timestamp: timestamp, vx: vx, vy: vy)
+                // A non-monotonic frame may still be serialized, but must not move
+                // the velocity baseline backwards in time.
+                if previous.map({ timestamp > $0.timestamp }) ?? true {
+                    last[t.id] = Sample(x: t.x, y: t.y, timestamp: timestamp, vx: vx, vy: vy)
+                }
             }
             w.beginElement()
             w.append(string: "/tuio/2Dcur")
