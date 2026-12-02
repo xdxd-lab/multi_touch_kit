@@ -25,6 +25,7 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     }
 
     var connectedDevices: [MultiTouchDeviceInfo] { devices.wrapped }
+    var hasConnectionResources: Bool { connection.wrapped != nil }
 
     private init(url: URL) {
         self.url = url
@@ -50,12 +51,9 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     func start() throws {}
 
     func stop() {
-        // 先在來源佇列送出取消，再取消 URLSession，避免已交付的觸點殘留。
+        // 在來源佇列序列化結束狀態、觸點取消及連線資源釋放。
         if DispatchQueue.getSpecific(key: queueKey) == nil { queue.sync { finishConnection() } }
         else { finishConnection() }
-        guard let (task, session) = connection.withLock({ c in defer { c = nil }; return c }) else { return }
-        task.cancel(with: .goingAway, reason: nil)
-        session.invalidateAndCancel()
     }
 
     private func receive() {
@@ -110,6 +108,13 @@ final class ServerTouchSource: TouchSource, @unchecked Sendable {
     private func finishConnection() {
         guard !disconnected else { return }
         disconnected = true
+        let resources = connection.withLock { current in
+            defer { current = nil }
+            return current
+        }
+        // 先離開連線鎖再取消，避免 URLSession 回呼與鎖互相等待。
+        resources?.task.cancel(with: .goingAway, reason: nil)
+        resources?.session.invalidateAndCancel()
         let timestamp = MultiTouchClock.now()
         for (deviceID, active) in activeTouches.sorted(by: { $0.key < $1.key }) where !active.isEmpty {
             let touches = active.values.sorted(by: { $0.id < $1.id }).map { touch -> Touch in
