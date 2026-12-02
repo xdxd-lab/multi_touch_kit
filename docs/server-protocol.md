@@ -170,7 +170,7 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 |---|---|
 | `Examples/python/udp_receiver.py [PORT]` | 印出 UDP JSON |
 | `Examples/python/ws_client.py [ws://127.0.0.1:7778] [秒數]` | 只用標準函式庫的 WebSocket 用戶端 |
-| `Examples/python/tuio_receiver.py [PORT] [秒數]` | 內含極簡 OSC 解碼 |
+| `Examples/python/tuio_receiver.py [PORT] [秒數]` | 接收 `/tuio/2Dcur`，支援 OSC `s`／`i`／`f` 與最多 16 層 bundle。畸形或不支援的封包會略過，不計入摘要 |
 | `Examples/web/index.html` | 瀏覽器開啟即可畫出觸點；`?ws=ws://主機:埠` 可覆寫網址、`?debug` 顯示診斷。位置換算見下節 |
 | Unity `UdpTransport` | 見 [unity.md](unity.md) |
 

@@ -9,6 +9,8 @@ scripts/check-portability.sh
 /usr/bin/python3 -B Tests/RestoreLocalState/test_restore.py
 # 用本機 loopback 連線驗證 WebSocket 範例用戶端。
 /usr/bin/python3 -B Tests/WebSocketClient/test_ws_client.py
+# 驗證 TUIO 範例接收器的 OSC 解碼與本機 UDP。
+/usr/bin/python3 -B Tests/TUIOReceiver/test_tuio_receiver.py
 CLT=/Library/Developer/CommandLineTools/Library/Developer
 if [[ -d "$CLT/Frameworks/Testing.framework" ]] && [[ "$(xcode-select -p)" != *Xcode*.app* ]]; then
     swift test \
