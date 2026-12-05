@@ -73,3 +73,5 @@ Unity Player 還有自己的更新與繪製時序。Input System 的 `onBeforeUp
 ```
 
 以 `--runtime mono --pairs 3` 重跑 `idle` 和 `active`。一般離線回歸由 [Unity 離線腳本](../../scripts/test-unity-offline.sh) 執行，涵蓋 idle 後同一輪 `Poll` 交付 began／ended、失聯取消、溢位對帳、重複停止與重新綁定、穩定接收的配置量。原有 [TUIO CLI loopback](../../Tests/TUIOCLI/run_cli_loopback.py) 另驗證實際 CLI 的快照。
+
+[後續可取消接收研究](2026-12-perf-deep.md)記錄同步關閉風險與兩個非同步原型的比較。
