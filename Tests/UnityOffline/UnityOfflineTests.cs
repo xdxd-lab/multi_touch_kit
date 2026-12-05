@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -95,7 +96,7 @@ static class UnityOfflineTests
 
     static void TransportBehavior()
     {
-        var transport = new UdpTransport(BehaviorPort, false, null, 0.5f);
+        using var transport = new UdpTransport(BehaviorPort, false, null, 0.5f);
         if (!transport.Start())
         {
             Console.WriteLine(string.Join("\n", UnityEngine.Debug.Lines));
@@ -110,11 +111,24 @@ static class UnityOfflineTests
         Expect("ended", Poll(transport), "1E");
         Send(1, 5, (2, "moved"));
         Expect("began 遺失 → Began", Poll(transport), "2B");
-        Thread.Sleep(700);
+        int receiveTimeoutExceptions = 0;
+        void CountTimeout(object sender, FirstChanceExceptionEventArgs args)
+        {
+            if (Thread.CurrentThread.Name == "MultiTouchKit UDP" && args.Exception is SocketException error
+                && (error.SocketErrorCode == SocketError.TimedOut || error.SocketErrorCode == SocketError.WouldBlock))
+                Interlocked.Increment(ref receiveTimeoutExceptions);
+        }
+        AppDomain.CurrentDomain.FirstChanceException += CountTimeout;
+        try { Thread.Sleep(700); }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= CountTimeout; }
+        Expect("UDP 閒置接收逾時不拋例外", Volatile.Read(ref receiveTimeoutExceptions).ToString(), "0");
         Expect("逾時取消", Poll(transport), "2C");
         Expect("逾時記錄", UnityEngine.Debug.Lines.Any(l => l.Contains("沒有收到")) ? "y" : "n", "y");
         Send(1, 6, (2, "ended"));
         Expect("取消後收到的 ended 略過", Poll(transport), "");
+        Send(1, 7, (9, "began"));
+        Send(1, 8, (9, "ended"));
+        Expect("閒置後的短觸在同一次 Poll 依序交付", Poll(transport), "9B 9E");
 
         // 溢位：3 與 4 已交給使用者，之後送 1100 個只含 4、5 的 frame（3 的 ended 被淹沒）
         Send(1, 10, (3, "began"), (4, "began"));
@@ -138,6 +152,9 @@ static class UnityOfflineTests
         Expect("溢位對帳", string.Join(" ", phases), "3:C 4:M 5:BM");
         Expect("溢位記錄", UnityEngine.Debug.Lines.Any(l => l.Contains("佇列超過")) ? "y" : "n", "y");
         transport.Dispose();
+        transport.Dispose();
+        using var replacement = new UdpTransport(BehaviorPort);
+        Expect("重複停止後可立即綁定同一埠", replacement.Start().ToString(), "True");
     }
 
     // MARK: - 2. 解析器差分測試

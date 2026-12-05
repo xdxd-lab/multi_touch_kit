@@ -130,8 +130,9 @@ namespace MultiTouchKit
             {
                 try
                 {
-                    // Socket.Receive(byte[])：不配置（UdpClient.Receive 每個封包都會配置新的 byte[]，ReceiveFrom 會配置來源位址）
-                    int length = socket.Receive(m_ReceiveBuffer);
+                    // 重用緩衝區，並用錯誤碼處理正常的 ReceiveTimeout，避免閒置時反覆建立例外。
+                    int length = socket.Receive(m_ReceiveBuffer, 0, m_ReceiveBuffer.Length, SocketFlags.None, out var error);
+                    if (error != SocketError.Success) continue;
                     Interlocked.Exchange(ref m_LastPacketTimestamp, Stopwatch.GetTimestamp());
                     m_Parsed.Clear();
                     if (!TouchFrameJsonParser.TryParse(m_ReceiveBuffer, length, m_Parsed, out int device)) continue;
@@ -147,10 +148,6 @@ namespace MultiTouchKit
                         // AddRange(IEnumerable) 在部分 Mono 版本會配置，逐一加入
                         for (int k = 0; k < m_Parsed.Count; k++) m_Incoming.Touches.Add(m_Parsed[k]);
                     }
-                }
-                catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut || e.SocketErrorCode == SocketError.WouldBlock)
-                {
-                    // ReceiveTimeout：回到迴圈檢查 m_Running
                 }
                 catch (SocketException)
                 {
