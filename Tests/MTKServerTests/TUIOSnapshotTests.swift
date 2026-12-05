@@ -153,6 +153,49 @@ private final class LoopbackReceiver {
         #expect(afterStop == nil)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MTK_BENCH_IDLE_TUIO"] == "1"))
+    func idleOutputBaseline() throws {
+        // No input source, devices, permission watcher or frames. Observe the production fanout only.
+        func cpuMicros() throws -> Int64 {
+            var usage = rusage()
+            guard getrusage(RUSAGE_SELF, &usage) == 0 else { throw POSIXError(.EIO) }
+            return (Int64(usage.ru_utime.tv_sec) + Int64(usage.ru_stime.tv_sec)) * 1_000_000
+                + Int64(usage.ru_utime.tv_usec) + Int64(usage.ru_stime.tv_usec)
+        }
+
+        for enabled in [false, true, true, false, false, true] {
+            let receiver = try LoopbackReceiver()
+            let queue = DispatchQueue(label: "bench.tuio.idle")
+            let fanout = OutputFanout(tuioSource: "test@loopback")
+            let options = enabled ? ServerOptions.parse(["--tuio", "127.0.0.1:\(receiver.port)"])
+                                  : ServerOptions.parse(["--no-tuio"])
+            if let target = options.tuioTarget {
+                let address = try #require(UDPSender.parse(target))
+                let sender = try #require(UDPSender(host: address.host, port: address.port))
+                fanout.tuioSender = sender
+            }
+            queue.sync { fanout.startTUIOSnapshots(on: queue) }
+            defer { queue.sync { fanout.stopTUIOSnapshots() } }
+            let start = MultiTouchClock.now()
+            let cpuStart = try cpuMicros()
+            Thread.sleep(forTimeInterval: 4.25)
+            let elapsed = Double(MultiTouchClock.now() - start) / 1e9
+            let cpu = try cpuMicros() - cpuStart
+            queue.sync { fanout.stopTUIOSnapshots() }
+
+            var count: Int32 = 0
+            var payloadBytes = 0
+            while let datagram = try receiver.receive(timeoutMS: 0) {
+                count += 1
+                try #require(count <= 8, "Unexpected idle packet frequency")
+                #expect(datagram == packet(count, alive: []))
+                payloadBytes += datagram.count
+            }
+            #expect(enabled ? count >= 3 : count == 0)
+            print("IDLE_TUIO enabled=\(enabled) seconds=\(elapsed) process_cpu_us=\(cpu) packets=\(count) udp_payload_bytes=\(payloadBytes)")
+        }
+    }
+
     @Test func snapshotVelocityDoesNotChangeFrameSamples() {
         var encoder = TUIOEncoder(source: "test@loopback")
         var bytes: [UInt8] = []
