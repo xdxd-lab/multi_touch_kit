@@ -10,7 +10,7 @@
 ## 已知條件與限制
 
 - **面板與回報率**：Sculptor MF156LR 在 M4 Mac／macOS 26.2 上實測最多 10 個獨立觸點，約 125 Hz。這是 HID 報告頻率。觸碰到 HID 報告、出聲和畫面反饋各段仍需另量。 [實機量測](PRE_ANALYSIS.md)
-- **座標與多點**：`mtk-viewer` 在 MF156LR 上實測四角與中央落點正常，10 點可同時顯示。Unity 6000.3.27f1 的 Touch Visualizer 以 Native 傳輸在 Editor 的 Play Maximized 模式驗到 10 點。Editor Game 視窗曾有水平偏差。獨立 macOS Player 的外掛載入、KeyWindow 選窗、Retina 縮放及視窗全螢幕與副螢幕落點仍待實機驗收。 [硬體紀錄](hardware/mf156lr-summary.md) · [Unity Player 驗收](unity.md#keywindow-驗收獨立-player未實機確認)
+- **座標與多點**：`mtk-viewer` 在 MF156LR 上實測四角與中央落點正常，10 點可同時顯示。Unity 6000.3.27f1 的 Touch Visualizer 以 Native 傳輸在 Editor 的 Play Maximized 模式驗到 10 點。Editor Game 視窗曾有水平偏差。獨立 macOS Player 已確認外掛載入及副螢幕上的 KeyWindow 座標換算（1×）。真人觸控落點、Retina 縮放及全螢幕對照仍待驗收。 [硬體紀錄](hardware/mf156lr-summary.md) · [Unity Player 驗收](unity.md#keywindow-驗收獨立-player)
 - **影像與觸控接線**：MultiTouchKit 透過 USB HID 收觸控資料，遊戲畫面仍由 Mac 的顯示輸出送給面板。應分別核對面板有畫面、USB 有觸控資料，以及 macOS 選到對應的顯示器。現有紀錄確認實測配置中 MF156LR 是 1920×1080 @ 60 Hz 的副螢幕。單線 USB‑C 能否同時傳輸影像與觸控、不同轉接器與顯示配置是否可用，仍需逐一驗證。 [顯示器對應紀錄](hardware/mf156lr-summary.md#顯示器對應使用者確認2026-10-28)
 - **演奏手感**：目前輸入沒有壓力值，原型應用固定力度，或另外驗證以撥弦速度估計音量的效果。平面玻璃沒有弦和品絲的觸覺定位，可先用較寬區域和落點亮光提示，並留意斜視造成的視差。按弦、撥弦與誤觸合計最多 10 點，設計指法時須共用這個額度。 [觸控資料欄位](server-protocol.md#frame一次觸控掃描約每-8-ms)
 
