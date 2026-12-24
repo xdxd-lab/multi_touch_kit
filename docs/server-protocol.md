@@ -84,7 +84,7 @@ macOS 記錄授權時看的是程式的簽章身分（designated requirement）�
 
 ## 共通
 
-- 所有訊息都是 UTF-8 JSON 物件，`type` 區分種類，`v` 為協定版本（目前 1）。新版本只會**新增**欄位，用戶端請忽略不認識的欄位。
+- 伺服器送出的訊息都是 UTF-8 JSON 物件，`type` 區分種類，`v` 為協定版本（目前 1）。新版本只會**新增**欄位，用戶端請忽略不認識的欄位。
 - UDP：每個 datagram 一則訊息。WebSocket：每個 text frame 一則訊息。
 - 時間 `t` 為奈秒，`mach_absolute_time` 時基；同一台 Mac 上與 C API 的 `mtk_now_ns()`、Swift 的 `MultiTouchClock.now()` 可直接比較。
 - 座標 `x`、`y` 為 0...1，原點在觸控面板左上角。
@@ -151,7 +151,24 @@ hello 只在連線時送一次；之後對應的顯示器改變時另外送出�
 
 在圖形工作階段，伺服器以不開視窗的 AppKit 事件迴圈接收顯示器變更。若重新排列後落點錯位，請比對既有連線的 `display`、新連線的 `hello.display` 與伺服器紀錄的 `bounds`。三者應反映同一個新位置。若紀錄出現「無法註冊顯示器變更通知」，請一併保留 CGError 代碼。
 
-用戶端送給伺服器的訊息一律忽略。
+## `gestures` 暫停手勢合成（本機 WebSocket 用戶端送出）
+
+```js
+ws.send(JSON.stringify({ type: "gestures", paused: true }))  // 暫停
+ws.send(JSON.stringify({ type: "gestures", paused: false })) // 解除這條連線的要求
+```
+
+- 用文字訊息送 UTF-8 JSON，最多 256 bytes。`paused` 必須是布林值。其他類型、格式錯誤、過長或二進位訊息會被忽略。伺服器不回覆確認，舊版會忽略要求。
+- 每條連線只有一個暫停狀態，重複設定不累加。只要任一條連線要求暫停，系統手勢就維持暫停。送出 `false` 或伺服器偵測到斷線時解除該連線的要求。重新連線後須重送。
+- 只接受來自 loopback 的連線，即使開啟 `--ws-lan` 亦同。請連到 `127.0.0.1` 或 `[::1]`。這項檢查只看連線對端，沒有驗證網頁來源。能連上本機 WebSocket 的網頁也能暫停手勢。
+- 暫停範圍是整個伺服器的[手勢合成](gestures.md)，所有用戶端仍會收到觸點。沒啟用手勢時，要求不會啟用手勢或改變輸出。
+
+可用 Node.js 22.4 以上版本執行本機整合測試。測試以模擬觸控、動態埠及 dry-run 驗證多連線、斷線與三種輸出，另測未啟用手勢的情況。測試手勢辨識需有可對應的顯示器。
+
+```sh
+swift build --product mtk-server
+node Tests/GesturePause/loopback.mjs
+```
 
 ## TUIO 1.1
 

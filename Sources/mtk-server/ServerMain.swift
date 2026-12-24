@@ -243,9 +243,11 @@ final class ServerRuntime: @unchecked Sendable {
             outputs.tuioSender = sender
             print("TUIO 1.1 → \(sender.label)")
         }
+        if options.gestures { startGestures() }
         if let port = options.wsPort {
             do {
                 outputs.webSocket = try WebSocketHub(port: port, lan: options.wsLAN, queue: queue,
+                                             setGesturesPaused: { [gestures] in gestures?.setPaused($0) },
                                              hello: { [self] in TouchJSON.hello(server: "mtk-server", devices: devices, display: display) },
                                              log: { print($0) })
             } catch {
@@ -253,8 +255,6 @@ final class ServerRuntime: @unchecked Sendable {
                 exit(1)
             }
         }
-
-        if options.gestures { startGestures() }
 
         source.frameHandler = { [self] in handle($0) }
         if let manager {

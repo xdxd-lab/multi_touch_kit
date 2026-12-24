@@ -134,6 +134,61 @@ final class RecordingOutput: GestureOutput, @unchecked Sendable {
         #expect(out.releaseCalls == 0)
     }
 
+    private func report(_ c: GestureController, _ id: UInt64, _ phase: TouchPhase, x: Double = 0.3) {
+        let touch = Touch(id: id, contactID: 0, phase: phase, x: x, y: 0.5, rawX: 0, rawY: 0)
+        queue.sync { c.handle(TouchFrame(deviceID: 1, sequence: 100, timestamp: MultiTouchClock.now(), scanTime: nil, touches: [touch])) }
+    }
+
+    @Test func pauseReleasesDragAndWaitsForEveryFinger() throws {
+        let (c, out) = makeController()
+        try startDrag(c, output: out)
+        queue.sync { c.setPaused(true); c.setPaused(true) }
+        #expect(out.releaseCalls == 1)
+        #expect(!out.buttonHeld)
+        let count = out.events.count
+        report(c, 2, .began)
+        queue.sync { c.setPaused(false) }
+        report(c, 1, .ended)
+        report(c, 2, .moved, x: 0.8)
+        report(c, 2, .ended)
+        #expect(out.events.count == count)
+        try startDrag(c, output: out)
+        queue.sync { c.shutdown() }
+    }
+
+    @Test func pauseSurvivesCancelAndRespectsExcludedApp() throws {
+        let (c, out) = makeController(exclude: ["game"])
+        queue.sync { c.setPaused(true); c.cancel() }
+        report(c, 1, .began)
+        report(c, 1, .ended)
+        report(c, 2, .began)
+        queue.sync { c.setPaused(false) }
+        report(c, 2, .moved, x: 0.8)
+        report(c, 2, .ended)
+        queue.sync { c.frontmostChanged(to: "game") }
+        report(c, 3, .began)
+        report(c, 3, .ended)
+        #expect(out.events.isEmpty)
+        queue.sync { c.frontmostChanged(to: nil) }
+        try startDrag(c, output: out)
+        queue.sync { c.shutdown() }
+    }
+
+    @Test func watchdogDoesNotRestartHeldTouchAfterResume() throws {
+        let (c, out) = makeController()
+        queue.sync { c.setPaused(true) }
+        report(c, 1, .began)
+        queue.sync {
+            c.checkWatchdog(now: Double(MultiTouchClock.now()) / 1e9 + 3)
+            c.setPaused(false)
+        }
+        report(c, 1, .moved)
+        report(c, 1, .ended)
+        #expect(out.events.isEmpty)
+        try startDrag(c, output: out)
+        queue.sync { c.shutdown() }
+    }
+
     @Test func switchingToExcludedAppReleasesButton() throws {
         let (c, out) = makeController(exclude: ["com.example.game"])
         try startDrag(c, output: out)

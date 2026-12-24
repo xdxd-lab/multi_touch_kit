@@ -20,6 +20,12 @@ swift build -c release --product mtk-server
 scripts/install-server-agent.sh --gestures
 ```
 
+## 讓用戶端暫時接手觸控
+
+全螢幕樂器或畫布可以透過本機 WebSocket 送出 `{"type":"gestures","paused":true}`，退出全螢幕或隱藏頁面時送出 `{"type":"gestures","paused":false}`。重連時請依目前狀態重送。詳見[伺服器協定](server-protocol.md)。
+
+伺服器收到第一個暫停要求時，會立即取消進行中的手勢、放開滑鼠鍵並停止慣性捲動。暫停期間不會合成點擊，用戶端需自行處理按鈕。UDP、WebSocket、TUIO 觸點照送。所有要求都解除或斷線後，要等螢幕上所有手指離開，下一次觸控才重新辨識手勢。`--gestures-exclude` 仍然有效。
+
 ## 手勢對應
 
 | 觸控 | 系統操作 | 送出方式 |
