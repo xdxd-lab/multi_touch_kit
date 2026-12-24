@@ -5,7 +5,7 @@ macOS 使用者空間的 HID 多點觸控驅動。架構、目錄與全部指令
 ## 測試
 
 - 用 `./scripts/test.sh`，不要直接執行 `swift test`（只有 Command Line Tools 時會找不到 Testing 模組）。
-- 合併前另跑 `test-unity-offline.sh`、`test-web-example.sh`、`test-tuio-cli-loopback.sh`、`check-signals.sh`。都不需要觸控硬體。同時執行時各用一份 clone。
+- PR 會自動跑 `test.sh`、網頁和 TUIO 測試。合併前另在本機跑 `test-unity-offline.sh` 和 `check-signals.sh`（會開全螢幕視窗）。都不需要觸控硬體。同時執行時各用一份 clone。
 
 ## 一起更新
 
