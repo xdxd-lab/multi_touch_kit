@@ -112,7 +112,7 @@ ABI 規則：`multitouchkit.h` 的結構欄位只能附加在尾端；改動時�
 ## 狀態
 
 - **MF156LR 實測**涵蓋十點追蹤、系統手勢、誤觸與放開遺失等情境。 [實機紀錄](docs/hardware/mf156lr-summary.md)
-- **Unity Editor** 已驗證 Native 十點觸控和失焦恢復，以及 UDP 搭配 `mtk-server` 的觸點顯示與斷線後取消。獨立 macOS Player 的 `KeyWindow` 已通過視窗移動與縮放前後的座標換算檢查，真人觸控落點仍待驗證。 [Unity 狀態](docs/unity.md)、[Player 驗收程序](docs/unity.md#keywindow-驗收獨立-player)
+- **Unity Editor** 已驗證 Native 十點觸控和失焦恢復，以及 UDP 搭配 `mtk-server` 的觸點顯示與斷線後取消。獨立 macOS Player（Unity 6000.3.27f1、arm64、Mono）在 MF156LR 副螢幕（1×、視窗式）通過 `KeyWindow` 幾何檢查。UDP 真人單指點測首次僅命中左下，重測 5/5 通過。2×、全螢幕、Intel、IL2CPP 與 Unity 2022.3 未驗證。 [Unity 狀態](docs/unity.md)、[Player 驗收程序](docs/unity.md#keywindow-驗收獨立-player)
 - **2026-12 效能盤點**記錄熱路徑微基準、無裝置校正監看的閒置計數與量測限制。 [效能紀錄與重跑方法](docs/reviews/2026-12-perf-01.md)
 - **Unity UDP 效能**記錄閒置接收成本與模擬觸控的 loopback 延遲。 [量測與取捨](docs/reviews/2026-12-perf-next.md)
 - **2026-10 歷史審查**涵蓋核心正確性與效能、網頁與 Server 授權、換機與工具鏈。測試從 82 增至 111 項是 Q1 當時的紀錄。 [Q1](docs/reviews/2026-10-code-review.md)、[Q2](docs/reviews/2026-10-code-review-q2.md)、[Q3](docs/reviews/2026-10-code-review-q3.md)

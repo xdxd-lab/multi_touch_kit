@@ -6,7 +6,7 @@
 > - **已在 Unity 6000.3.27f1 實機驗證**（MF156LR、Native 傳輸、Touch Visualizer、編輯器內 Play Maximized）：10 點正常；失焦時不凍結也不殘留觸點；滑鼠線誤觸不再產生持續觸點；單指長按不會被誤取消（紀錄見 [hardware/mf156lr-summary.md](hardware/mf156lr-summary.md)）。
 > - 已知：`FullScreen` 假設 Game 畫面佔滿觸控面板。`KeyWindow` 使用 macOS 選到的 Editor 視窗內容區，停靠的 Game View 只有其中一部分，落點可能偏移。
 > - 程式碼審查（[reviews/2026-10-code-review.md](reviews/2026-10-code-review.md)）後的修正，2026-10-29 已在 Unity 內實機確認：Native 回歸正常；Profiler（Deep Profile）`PollNow` 與範例 `OnGUI` GC Alloc 皆 0 B（`PlayerLoop` 約 1.3 KB 為編輯器本身開銷，與觸碰無關）；Udp 傳輸搭配 `mtk-server` 顯示正常；`mtk-server` 被 `kill -9` 後按住的觸點在逾時後 Cancelled；Play 中加入重複的 Manager 會被移除，觸控與 Input System 裝置不受影響。
-> - 獨立 macOS Player 的 `KeyWindow` 已通過兩組視窗幾何檢查。真人觸控落點仍待驗證，見下方驗收程序。
+> - 獨立 macOS Player（arm64、Mono）的 `KeyWindow` 已通過兩組視窗幾何檢查。在 1× 副螢幕以視窗模式執行，UDP 真人單指點測首次 1/5，重測 5/5 通過。
 > - bundle 已以 Python ctypes 在 arm64／x86_64 驗證可載入並開啟觸控螢幕。
 
 ## 安裝
@@ -130,7 +130,18 @@ foreach (var t in UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches) { /
 
 ### KeyWindow 驗收（獨立 Player）
 
-2026-12-24 在 macOS 27.2、Apple M4 Max、Unity 6000.3.27f1（arm64、Mono）上完成 A 段。SONY TV 為主螢幕，兩台同名 Sculptor 中以 `edid:6474:aa15` 選到 1920×1080 的副螢幕（本次 ID 3，1×）。Player 載入 bundle，`IsAvailable=true`，`TouchDisplayId` 和 AppKit 回報的視窗所在顯示器相符。視窗內容區由 1133×641 移動並調整為 1498×830，兩輪各五點的原生回傳碼均為 0，與 Manager 座標一致，最大誤差小於 0.001 px。這是幾何換算誤差。**B 段真人觸控落點仍待驗證**。Retina 2×、Intel、IL2CPP 及 Unity 2022.3 未測。
+2026-12-24 使用驗收工具 `1e81c09`，在 macOS 27.2、Apple M4 Max、Unity 6000.3.27f1（arm64、Mono）執行視窗式 Player。SONY TV 為主螢幕，兩台同名 Sculptor 中以 `edid:6474:aa15` 選到 MF156LR 副螢幕（1920×1080、1×，本次 ID 3）。Player 載入 bundle，`IsAvailable=true`，`TouchDisplayId` 和 AppKit 回報的視窗所在顯示器相符。
+
+**A 段幾何檢查通過。** 視窗移動並從 1133×641 調整為 1498×830，前後各測五點。兩次獨立啟動均為 10/10，原生回傳碼均為 0，原生與 Manager 座標一致。相對於 AppKit 幾何推算的目標，最大換算誤差為 0.000017 px。
+
+**B 段真人單指點測重測通過。** 兩次都使用 1498×830 內容區，只計入本機 UDP 的 `Began`（裝置 1），忽略滑鼠。每次五筆原生回傳碼均為 0，原生與 Manager 座標一致。下表列出落點到當次指定目標的距離，門檻為 830 × 2% = 16.60 px。
+
+| 測次 | 左下 (px) | 右下 (px) | 中央 (px) | 左上 (px) | 右上 (px) | 結果 |
+|---|---:|---:|---:|---:|---:|---|
+| 首次 `touch.Lw78tQyu` | 9.20 | 1201.09 | 689.24 | 666.33 | 1371.07 | FAIL，1/5 |
+| 重測 `touch.MnKPjUdy` | 5.80 | 13.06 | 4.59 | 9.92 | 4.18 | PASS，5/5 |
+
+首次五筆落點都集中在左下，第 2 至 5 個目標未命中。重測時五個目標均命中，最大誤差 13.06 px。真人點測只涵蓋上述單一視窗尺寸，未驗證 Retina 2×、全螢幕、Intel、IL2CPP 或 Unity 2022.3。
 
 #### 重跑專用 Player
 
