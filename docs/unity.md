@@ -2,11 +2,11 @@
 
 套件 `com.xdxd-lab.multitouchkit`（`Unity/com.xdxd-lab.multitouchkit`）：C# 包裝、Native／UDP 兩種傳輸、Input System 虛擬觸控螢幕、範例場景。目標 Unity 2022.3 LTS 以上，macOS 編輯器與 macOS 執行檔（Apple Silicon 與 Intel）。
 
-> 狀態（2026-10）：
+> 狀態（2026-12）：
 > - **已在 Unity 6000.3.27f1 實機驗證**（MF156LR、Native 傳輸、Touch Visualizer、編輯器內 Play Maximized）：10 點正常；失焦時不凍結也不殘留觸點；滑鼠線誤觸不再產生持續觸點；單指長按不會被誤取消（紀錄見 [hardware/mf156lr-summary.md](hardware/mf156lr-summary.md)）。
 > - 已知：`FullScreen` 假設 Game 畫面佔滿觸控面板。`KeyWindow` 使用 macOS 選到的 Editor 視窗內容區，停靠的 Game View 只有其中一部分，落點可能偏移。
 > - 程式碼審查（[reviews/2026-10-code-review.md](reviews/2026-10-code-review.md)）後的修正，2026-10-29 已在 Unity 內實機確認：Native 回歸正常；Profiler（Deep Profile）`PollNow` 與範例 `OnGUI` GC Alloc 皆 0 B（`PlayerLoop` 約 1.3 KB 為編輯器本身開銷，與觸碰無關）；Udp 傳輸搭配 `mtk-server` 顯示正常；`mtk-server` 被 `kill -9` 後按住的觸點在逾時後 Cancelled；Play 中加入重複的 Manager 會被移除，觸控與 Input System 裝置不受影響。
-> - 待驗證：獨立 macOS Player 的 `KeyWindow` 實際落點，見下方驗收程序。
+> - 獨立 macOS Player（arm64、Mono）的 `KeyWindow` 已通過兩組視窗幾何檢查。在 1× 副螢幕以視窗模式執行，UDP 真人單指點測首次 1/5，重測 5/5 通過。
 > - bundle 已以 Python ctypes 在 arm64／x86_64 驗證可載入並開啟觸控螢幕。
 
 ## 安裝
@@ -128,9 +128,45 @@ foreach (var t in UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches) { /
 
 外掛 `Runtime/Plugins/macOS/MultiTouchKit.bundle` 已設定為 Editor（OSX）與 Standalone OSXUniversal，建置時自動包入。bundle 為 ad-hoc 簽章；若要簽章／公證你的 App，請連同 bundle 以你的身分重新簽章。執行檔首次開啟觸控螢幕時可能需要授權「輸入監控」。
 
-### KeyWindow 驗收（獨立 Player，未實機確認）
+### KeyWindow 驗收（獨立 Player）
 
-離線測試可編譯 macOS Editor 與 Standalone Player 的 C# 分支，並以合成視窗結果驗證 `ToScreen` 的路由。原生映射成功時沿用回傳的像素座標，包含視窗外的點。外掛不可用或映射回傳錯誤時，使用目前 Unity `Screen` 尺寸做 `FullScreen` 換算。獨立 Player 的 bundle 載入、AppKit 視窗選擇、Retina 縮放及 Unity 畫面與視窗內容區的實際比例仍需執行驗收。
+2026-12-24 使用驗收工具 `1e81c09`，在 macOS 27.2、Apple M4 Max、Unity 6000.3.27f1（arm64、Mono）執行視窗式 Player。SONY TV 為主螢幕，兩台同名 Sculptor 中以 `edid:6474:aa15` 選到 MF156LR 副螢幕（1920×1080、1×，本次 ID 3）。Player 載入 bundle，`IsAvailable=true`，`TouchDisplayId` 和 AppKit 回報的視窗所在顯示器相符。
+
+**A 段幾何檢查通過。** 視窗移動並從 1133×641 調整為 1498×830，前後各測五點。兩次獨立啟動均為 10/10，原生回傳碼均為 0，原生與 Manager 座標一致。相對於 AppKit 幾何推算的目標，最大換算誤差為 0.000017 px。
+
+**B 段真人單指點測重測通過。** 兩次都使用 1498×830 內容區，只計入本機 UDP 的 `Began`（裝置 1），忽略滑鼠。每次五筆原生回傳碼均為 0，原生與 Manager 座標一致。下表列出落點到當次指定目標的距離，門檻為 830 × 2% = 16.60 px。
+
+| 測次 | 左下 (px) | 右下 (px) | 中央 (px) | 左上 (px) | 右上 (px) | 結果 |
+|---|---:|---:|---:|---:|---:|---|
+| 首次 `touch.Lw78tQyu` | 9.20 | 1201.09 | 689.24 | 666.33 | 1371.07 | FAIL，1/5 |
+| 重測 `touch.MnKPjUdy` | 5.80 | 13.06 | 4.59 | 9.92 | 4.18 | PASS，5/5 |
+
+首次五筆落點都集中在左下，第 2 至 5 個目標未命中。重測時五個目標均命中，最大誤差 13.06 px。真人點測只涵蓋上述單一視窗尺寸，未驗證 Retina 2×、全螢幕、Intel、IL2CPP 或 Unity 2022.3。
+
+#### 重跑專用 Player
+
+在 Apple Silicon Mac 上安裝 Unity 6000.3.27f1（含 Mac Standalone Support、Mono）與 Xcode Command Line Tools。從 repo 根目錄執行下列指令。腳本用 `mktemp` 建立獨立暫存目錄，複製目前的 Unity 套件，在其中建置測試用的 AppKit 外掛和視窗式 Player。保留輸出的目錄，兩階段使用同一個 Player。
+
+```sh
+./scripts/build-keywindow-player.sh
+# 將 OUT 換成上方 Output 印出的目錄
+OUT=/private/tmp/mtk-keywindow.XXXXXXXX
+"$OUT/run.command" audit
+"$OUT/run.command" touch
+```
+
+預設面板為 `edid:6474:aa15`。其他面板請在 `audit` 和 `touch` 後面加上相同的十六進位 `廠商:型號`。找不到唯一符合的顯示器時驗收失敗。兩階段都需要可用的本機 UDP 監聽埠 `127.0.0.1:7777`，不會開啟 HID 或修改校正。保留現有的 `mtk-server`，確認它將 JSON 傳到這個埠。
+
+啟動後請讓 Player 保持在前景。測試時曾遇到 `Player is not the active application`，這次未取得測點。若啟動後 10 秒內未能完成視窗定位，請檢查面板與前景狀態，再執行相同指令。
+
+- **A · 幾何核對**。執行 `audit` 時讓 Player 保持在前景，無須碰觸面板。工具移動並縮放自己的視窗，各取五點。獨立的 AppKit 外掛從 `NSScreen.frame` 與 `contentRectForFrameRect:` 量出顯示器和視窗內容區，以內容區的比例反算面板輸入（左上為原點），預期像素則直接用比例乘 Unity 畫面尺寸（左下為原點）。工具核對焦點、顯示器 ID、內容區乘 backing scale 與 Unity 尺寸，記錄 `IsAvailable`、`TouchDisplayId`、視窗位置、每點原生回傳碼及 Manager 座標。這一步只驗映射，不會產生輸入事件。
+- **B · 真人落點**。執行 `touch`，視窗會自動移至面板。用單指依序點黃色圓心，每點放開再點下一個。順序是左下、右下、中央、左上、右上。請勿切換視窗或調整大小。白點代表實際落點，綠圈表示通過，紅圈表示失敗。第五點後顯示總結果並自動退出。只計算 Manager 經 UDP 送來的 `Began`，排除模擬裝置 0 和重複 ID。處理該筆事件時若已有其他手指按住，就略過這一筆。啟用 `--gestures` 時仍可能看到系統游標移動或點擊，Player 不會用滑鼠計分。UDP 本身不驗證來源，請確認只有預期的 server 在傳送資料。
+
+每點都要求原生回傳 `Ok`、原生與 Manager 像素完全一致、到目標的直線距離不超過畫面短邊的 2%。每次執行會印出獨立的 `player.log` 路徑；A 留下 `preview.png`，B 完成五點後留下 `result.png`（僅 Player 畫面）。以該次紀錄的 `MTK audit PASS` 或 `MTK touch PASS` 判定各階段，提前關閉或缺少結果均不算通過。建置紀錄在 `$OUT/build.log`。
+
+#### 在自己的場景交叉檢查
+
+離線測試可編譯 macOS Editor 與 Standalone Player 的 C# 分支，並以合成視窗結果驗證 `ToScreen` 的路由。原生映射成功時沿用回傳的像素座標，包含視窗外的點。外掛不可用或映射回傳錯誤時，使用目前 Unity `Screen` 尺寸做 `FullScreen` 換算。以下步驟可檢查實際遊戲的設定、其他縮放比例與全螢幕對照。
 
 1. 以 **Touch Visualizer** 建置 macOS Standalone Player。場景放一個 Manager，指定 `KeyWindow` 與觸控面板的 `displaySelector`。先以非全螢幕、非最大化的視窗執行，讓畫面位於觸控面板內。記錄 Player 架構、Unity 版本、顯示器排列與縮放、`Screen.width × Screen.height`。核對 `TouchDisplayId` 是面板的顯示器 ID。未解析到面板時，原生映射可能改用主螢幕。
 2. 在 Touch Visualizer 的 `OnTouch` 中，於 Began 暫時記錄 `touch.Normalized`、`touch.ScreenPosition` 與 `Screen.width/height`。確認 `MultiTouchKitNative.IsAvailable` 為 true 後，呼叫 `MultiTouchKitNative.mtk_map_to_window(touch.Normalized.x, touch.Normalized.y, manager.displayId, out var x, out var y)`，記錄原生回傳碼與座標以辨別 fallback。這裡的 `manager` 是 `MultiTouchKitManager.Instance`。
