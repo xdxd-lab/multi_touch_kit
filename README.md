@@ -91,6 +91,8 @@ swift build -c release
 
 ## 開發
 
+[GitHub Actions](.github/workflows/ci.yml) 在 PR 和推送至 `main` 時，於 `macos-26`（arm64）並行執行 `test.sh`、`test-web-example.sh` 和 `test-tuio-cli-loopback.sh`。合併前另在本機執行 `test-unity-offline.sh`（需安裝 Unity）和 `check-signals.sh`（會開啟全螢幕視窗）。
+
 ```sh
 swift build                       # 建置全部
 ./scripts/test.sh                 # 可攜性檢查＋單元測試（只有 Command Line Tools 時不要直接用 swift test，會找不到 Testing 模組）
@@ -98,6 +100,7 @@ swift build                       # 建置全部
 ./scripts/build-c-example.sh 5    # 編譯並執行 C 範例 5 秒
 ./scripts/test-unity-offline.sh   # 不開 Unity Editor 檢查 C#：編譯套件與範例、執行 Udp 傳輸／JSON 解析器測試
 ./scripts/test-web-example.sh     # 網頁範例的位置換算與頁面腳本測試（macOS 內建的 JavaScriptCore）
+./scripts/test-tuio-cli-loopback.sh # 建置 release 版 mtk-server，以本機 UDP 驗證 TUIO 收發
 ./scripts/generate-art.sh         # 重新產生品牌素材（改了 Sources/MultiTouchKitArt 後執行並 commit）
 ./scripts/check-signals.sh        # 三個執行檔收到 SIGINT／SIGTERM／SIGHUP 時都正常收尾後結束（含背景啟動的情況）
 ./scripts/build-unity-plugin.sh   # 重建 Unity 外掛（改了 Sources/MultiTouchKit 或 MultiTouchKitC 後要執行並 commit）

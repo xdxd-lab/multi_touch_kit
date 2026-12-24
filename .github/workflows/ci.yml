@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 同一個 PR 只保留最新一次執行，main 的每次 push 各自驗證。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Portability, Python and Swift
+            script: test.sh
+            timeout: 15
+          - name: Web example
+            script: test-web-example.sh
+            timeout: 5
+          - name: TUIO CLI loopback
+            script: test-tuio-cli-loopback.sh
+            timeout: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Swift toolchain
+        if: matrix.script != 'test-web-example.sh'
+        run: |
+          xcode-select -p
+          swift --version
+      - run: ./scripts/${{ matrix.script }}
