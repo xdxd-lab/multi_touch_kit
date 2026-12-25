@@ -1,4 +1,5 @@
 // mtk-server：獨占觸控螢幕，透過 UDP JSON、WebSocket、TUIO 1.1 廣播給其他程式。
+import AppKit
 import CoreGraphics
 import Darwin
 import Foundation
@@ -166,10 +167,25 @@ struct ServerCommand {
             if !CGEventGestureOutput.isTrusted(prompt: false) { print("注意：沒有「輔助使用」權限時系統會丟棄這些事件") }
             exit(0)
         }
+        // 其他程序更動螢幕排列時，Core Graphics 透過事件處理執行緒通知。
+        // 圖形工作階段由 AppKit 接收 WindowServer 事件，服務不開視窗、不取得焦點。
+        let app = backgroundApplication()
         let server = ServerRuntime(options: options)
         server.start()
-        // 用 RunLoop（而非 dispatchMain）：NSWorkspace 的前景 App 通知需要主執行緒的 run loop
-        withExtendedLifetime(server) { RunLoop.main.run() }
+        withExtendedLifetime(server) {
+            if let app { app.run() }
+            else { RunLoop.main.run() }
+        }
+    }
+
+    @MainActor private static func backgroundApplication() -> NSApplication? {
+        guard CGSessionCopyCurrentDictionary() != nil else { return nil }
+        let app = NSApplication.shared
+        guard app.activationPolicy() == .prohibited || app.setActivationPolicy(.prohibited) else {
+            print("無法設定背景執行模式，保留原本的主執行緒 RunLoop")
+            return nil
+        }
+        return app
     }
 }
 
@@ -227,9 +243,11 @@ final class ServerRuntime: @unchecked Sendable {
             outputs.tuioSender = sender
             print("TUIO 1.1 → \(sender.label)")
         }
+        if options.gestures { startGestures() }
         if let port = options.wsPort {
             do {
                 outputs.webSocket = try WebSocketHub(port: port, lan: options.wsLAN, queue: queue,
+                                             setGesturesPaused: { [gestures] in gestures?.setPaused($0) },
                                              hello: { [self] in TouchJSON.hello(server: "mtk-server", devices: devices, display: display) },
                                              log: { print($0) })
             } catch {
@@ -237,8 +255,6 @@ final class ServerRuntime: @unchecked Sendable {
                 exit(1)
             }
         }
-
-        if options.gestures { startGestures() }
 
         source.frameHandler = { [self] in handle($0) }
         if let manager {
@@ -265,12 +281,15 @@ final class ServerRuntime: @unchecked Sendable {
         }
         queue.sync { outputs.startTUIOSnapshots(on: queue) }
         if source.connectedDevices.isEmpty { print("目前沒有偵測到觸控螢幕，接上後會自動開始。") }
-        resolveDisplay()
-        CGDisplayRegisterReconfigurationCallback({ _, flags, context in
+        let registration = CGDisplayRegisterReconfigurationCallback({ _, flags, context in
             guard !flags.contains(.beginConfigurationFlag), let context else { return }
             let runtime = Unmanaged<ServerRuntime>.fromOpaque(context).takeUnretainedValue()
             DispatchQueue.main.async { runtime.resolveDisplay() }
         }, Unmanaged.passUnretained(self).toOpaque())
+        if registration != .success {
+            print("無法註冊顯示器變更通知（CGError \(registration.rawValue)）")
+        }
+        resolveDisplay()
 
         // SIGHUP：關閉終端機／herdr pane；SIGTERM：pkill、launchctl bootout。
         // 都要先放開手勢按住的滑鼠鍵再結束，否則系統會一直認為左鍵按住（SIGKILL 無法攔截，見 --release-buttons）
@@ -372,7 +391,7 @@ final class ServerRuntime: @unchecked Sendable {
         let message = TouchJSON.display(match?.display)
         queue.async { [self] in outputs.webSocket?.broadcast(message) }
         if let match {
-            print("觸控對應顯示器：\(match.display)（\(match.note)）")
+            print("觸控對應顯示器：\(match.display)（\(match.note)）bounds=\(match.display.bounds)")
         } else {
             print("找不到符合 \(options.display) 的顯示器")
         }

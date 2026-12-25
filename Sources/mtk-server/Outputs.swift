@@ -65,13 +65,17 @@ final class WebSocketHub: @unchecked Sendable {
     private let queue: DispatchQueue
     private let listener: NWListener
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var pauseRequests: Set<ObjectIdentifier> = []
+    private let setGesturesPaused: @Sendable (Bool) -> Void
     private let hello: @Sendable () -> String
     private let log: @Sendable (String) -> Void
 
     /// - Parameter lan: false 時只接受本機（loopback）連線
     init(port: UInt16, lan: Bool, queue: DispatchQueue,
+         setGesturesPaused: @escaping @Sendable (Bool) -> Void,
          hello: @escaping @Sendable () -> String, log: @escaping @Sendable (String) -> Void) throws {
         self.queue = queue
+        self.setGesturesPaused = setGesturesPaused
         self.hello = hello
         self.log = log
         let parameters = NWParameters.tcp
@@ -83,9 +87,9 @@ final class WebSocketHub: @unchecked Sendable {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw NWError.posix(.EINVAL) }
         listener = try NWListener(using: parameters, on: nwPort)
         listener.newConnectionHandler = { [weak self] in self?.accept($0) }
-        listener.stateUpdateHandler = { state in
+        listener.stateUpdateHandler = { [weak listener] state in
             switch state {
-            case .ready: log("WebSocket 伺服器：ws://\(lan ? "<本機 IP>" : "127.0.0.1"):\(port)")
+            case .ready: log("WebSocket 伺服器：ws://\(lan ? "<本機 IP>" : "127.0.0.1"):\(listener?.port?.rawValue ?? port)")
             case .failed(let error): log("WebSocket 伺服器錯誤：\(error)")
             default: break
             }
@@ -95,8 +99,7 @@ final class WebSocketHub: @unchecked Sendable {
 
     func cancel() {
         listener.cancel()
-        for c in connections.values { c.cancel() }
-        connections.removeAll()
+        for key in connections.keys { disconnect(key) }
     }
 
     /// 有沒有已連線的用戶端（在 queue 上讀取）
@@ -121,12 +124,8 @@ final class WebSocketHub: @unchecked Sendable {
             case .ready:
                 send(Data(hello().utf8), to: connection)
                 log("WebSocket 用戶端連線：\(connection.endpoint)")
-            case .failed:
-                // 失敗的連線不會自行釋放：必須 cancel（之後會再收到 .cancelled）
-                connections[key] = nil
-                connection.cancel()
-            case .cancelled:
-                connections[key] = nil
+            case .failed, .cancelled:
+                disconnect(key)
             default:
                 break
             }
@@ -135,16 +134,52 @@ final class WebSocketHub: @unchecked Sendable {
         receive(on: connection)
     }
 
-    /// 持續接收以偵測關閉；用戶端送來的內容一律忽略
+    private func disconnect(_ key: ObjectIdentifier) {
+        guard let connection = connections.removeValue(forKey: key) else { return }
+        requestPause(false, from: key)
+        connection.cancel()
+    }
+
+    private func requestPause(_ paused: Bool, from key: ObjectIdentifier) {
+        let wasPaused = !pauseRequests.isEmpty
+        if paused { pauseRequests.insert(key) } else { pauseRequests.remove(key) }
+        let isPaused = !pauseRequests.isEmpty
+        if wasPaused != isPaused { setGesturesPaused(isPaused) }
+    }
+
+    private struct GestureRequest: Decodable {
+        let type: String
+        let paused: Bool
+    }
+
+    /// 以連線對端判斷，即使 --ws-lan 也只接受 loopback。未知端點一律略過。
+    static func pauseRequest(_ data: Data, from endpoint: NWEndpoint) -> Bool? {
+        guard data.count <= 256, case .hostPort(let host, _) = endpoint else { return nil }
+        switch host {
+        case .ipv4(let ip) where ip.isLoopback: break
+        case .ipv6(let ip) where ip.isLoopback || (ip.isIPv4Mapped && ip.asIPv4?.isLoopback == true): break
+        default: return nil
+        }
+        guard let request = try? JSONDecoder().decode(GestureRequest.self, from: data),
+              request.type == "gestures" else { return nil }
+        return request.paused
+    }
+
     private func receive(on connection: NWConnection) {
-        connection.receiveMessage { [weak self, weak connection] _, context, _, error in
+        connection.receiveMessage { [weak self, weak connection] data, context, complete, error in
             guard let self, let connection else { return }
+            let key = ObjectIdentifier(connection)
+            guard connections[key] != nil else { return }
             let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-            if error != nil || metadata?.opcode == .close {
-                connection.cancel()
-            } else {
-                receive(on: connection)
+            if error != nil || metadata?.opcode == .close || (data == nil && context == nil) {
+                disconnect(key)
+                return
             }
+            if complete, metadata?.opcode == .text, let data,
+               let paused = Self.pauseRequest(data, from: connection.endpoint) {
+                requestPause(paused, from: key)
+            }
+            receive(on: connection)
         }
     }
 

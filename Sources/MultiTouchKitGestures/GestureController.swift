@@ -46,6 +46,7 @@ public final class GestureController: @unchecked Sendable {
     // 以下只在 queue 上存取
     private var recognizer: GestureRecognizer
     private var timer: DispatchSourceTimer?
+    private var paused = false
     private var suspendedSequence = false
     private var activeTouchIDs: Set<UInt64> = []
     /// 控制器回報 Confidence = false（手掌等非刻意觸碰）的觸點，整個生命週期都不參與手勢。ILITEK 沒有這個欄位
@@ -109,9 +110,22 @@ public final class GestureController: @unchecked Sendable {
         _frontmostBundleID.wrapped = bundleID
         guard let bundleID, configuration.excludedBundleIDs.contains(bundleID), !activeTouchIDs.isEmpty, !suspendedSequence else { return }
         logHandler?("手勢：切換到排除的 App（\(bundleID)），取消進行中的手勢並放開按鍵")
+        suspendCurrentSequence()
+    }
+
+    /// 在 queue 上暫停或恢復手勢合成。恢復時仍在螢幕上的手指必須先全部離開。
+    public func setPaused(_ value: Bool) {
+        guard !stopped, paused != value else { return }
+        paused = value
+        if paused { suspendCurrentSequence() }
+        logHandler?(paused ? "手勢：用戶端要求暫停" : "手勢：用戶端已解除暫停")
+    }
+
+    private func suspendCurrentSequence() {
         send(recognizer.reset())
         output.releaseAll()
-        suspendedSequence = true
+        ignoredTouchIDs.removeAll()
+        suspendedSequence = !activeTouchIDs.isEmpty
         updateTimer()
     }
 
@@ -132,14 +146,17 @@ public final class GestureController: @unchecked Sendable {
         for t in frame.touches {
             if t.phase.isTerminal { activeTouchIDs.remove(t.id) } else { activeTouchIDs.insert(t.id) }
         }
+        // watchdog 或裝置重設後若仍收到舊手指的移動，也不能視為新手勢。
+        let continued = wasEmpty && frame.touches.contains { !$0.phase.isTerminal && $0.phase != .began }
+        if paused || suspendedSequence || continued {
+            suspendedSequence = !activeTouchIDs.isEmpty
+            return
+        }
         // 第一根手指落下時判斷前景 App；被排除就忽略整個手勢直到所有手指離開
         if wasEmpty, frame.touches.contains(where: { $0.phase == .began }), frontmostIsExcluded {
-            suspendedSequence = true
+            suspendedSequence = !activeTouchIDs.isEmpty
             send(recognizer.reset())
             updateTimer()
-        }
-        if suspendedSequence {
-            if activeTouchIDs.isEmpty { suspendedSequence = false }
             return
         }
         for t in frame.touches where t.phase == .began && t.confidence == false { ignoredTouchIDs.insert(t.id) }

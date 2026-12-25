@@ -58,74 +58,142 @@ private final class ExitSignal: @unchecked Sendable {
     }
 }
 
-private final class PortRead: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Data?
-    func set(_ data: Data) { lock.lock(); value = data; lock.unlock() }
-    var data: Data? { lock.lock(); defer { lock.unlock() }; return value }
+private enum FixtureError: Error {
+    case startup(String)
+    case portTimeout
+    case commandTimeout(String)
+    case invalidPort
+    case closedPipe
 }
 
-private final class WriteResult: @unchecked Sendable {
-    private let lock = NSLock()
-    private var failure: Error?
-    func set(_ error: Error?) { lock.lock(); failure = error; lock.unlock() }
-    func throwIfFailed() throws { lock.lock(); let error = failure; lock.unlock(); if let error { throw error } }
+/// 直接等管線就緒。若把讀寫排到全域佇列，測試本身可能佔住執行緒，
+/// 即使子程序已印出埠號，讀取工作仍會排到逾時。
+private func waitForPipe(_ handle: FileHandle, event: Int32, until deadline: DispatchTime,
+                         timeout: FixtureError) throws {
+    var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(event), revents: 0)
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline.uptimeNanoseconds else { throw timeout }
+        let milliseconds = (deadline.uptimeNanoseconds - now + 999_999) / 1_000_000
+        let result = poll(&descriptor, 1, Int32(milliseconds))
+        if result == 0 { throw timeout }
+        if result < 0 {
+            if errno == EINTR { continue }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard descriptor.revents & descriptor.events != 0 else { throw FixtureError.closedPipe }
+        return
+    }
 }
 
-/// Subprocess and pipe operations have fixed deadlines; timeout cleanup escalates terminate → SIGKILL and waits.
 private final class LoopbackFixture: @unchecked Sendable {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
+    private let log: FileHandle
     private let exit = ExitSignal()
     private var endpoint: URL?
     var url: URL { endpoint! }
 
     init(closeAfterHello: Bool = false, emptyHello: Bool = false, zeroZeroDevice: Bool = false) throws {
+        // 匿名暫存檔不會像管線一樣塞滿而阻塞埠號通知。初始化失敗時也由 FileHandle 回收。
+        guard let temporary = tmpfile() else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { fclose(temporary) }
+        let fd = dup(fileno(temporary))
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        log = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Tests/MTKViewerTests/websocket_fixture.py")
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-B", script.path]
+        // 只用標準函式庫，不載入本機的 site、.pth 或 sitecustomize。
+        process.arguments = ["-S", "-B", script.path]
             + (closeAfterHello ? ["--close-after-hello"] : [])
             + (emptyHello ? ["--empty-hello"] : [])
             + (zeroZeroDevice ? ["--zero-zero-device"] : [])
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = log
         process.terminationHandler = { [exit] _ in exit.markExited() }
-        try process.run()
 
-        let read = DispatchSemaphore(value: 0)
-        let portData = PortRead()
-        DispatchQueue.global().async { [output, portData] in
-            portData.set(output.fileHandleForReading.availableData)
-            read.signal()
+        let start = DispatchTime.now()
+        var elapsedMS: UInt64 { (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000 }
+        do {
+            try process.run()
+        } catch {
+            throw FixtureError.startup("launch failed after \(elapsedMS) ms: \(error)")
         }
-        guard read.wait(timeout: .now() + 3) == .success,
-              let text = portData.data.flatMap({ String(data: $0, encoding: .utf8) }),
-              let port = UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let url = URL(string: "ws://127.0.0.1:\(port)/") else {
+
+        // 啟動子程序後只給準備階段 10 秒。收到埠號後才開始計算 hello 的 2 秒。
+        do {
+            let port = try Self.readPort(from: output.fileHandleForReading, until: .now() + 10)
+            guard let url = URL(string: "ws://127.0.0.1:\(port)/") else { throw FixtureError.invalidPort }
+            endpoint = url
+            if elapsedMS >= 3000 { print("Slow WebSocket fixture: ready in \(elapsedMS) ms, \(diagnostics)") }
+        } catch {
+            let elapsed = elapsedMS
+            let running = process.isRunning
             stop()
-            throw POSIXError(.ETIMEDOUT)
+            throw FixtureError.startup("\(error) after \(elapsed) ms, runningAtFailure=\(running), after cleanup: \(diagnostics)")
         }
-        self.endpoint = url
+    }
+
+    private var diagnostics: String {
+        let status = process.isRunning ? "running" :
+            (process.terminationReason == .exit ? "exit" : "signal") + "=\(process.terminationStatus)"
+        // 只讀尾端，保留 traceback 最後的原因。pread 不改動子程序仍可能使用的寫入位置。
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        var info = stat()
+        let fd = log.fileDescriptor
+        guard fstat(fd, &info) == 0 else { return "\(status), stderr unavailable" }
+        let count = pread(fd, &bytes, bytes.count, max(0, info.st_size - off_t(bytes.count)))
+        guard count >= 0 else { return "\(status), stderr unreadable" }
+        let message = count > 0 ? String(decoding: bytes.prefix(count), as: UTF8.self) : "<empty>"
+        return "\(status), stderr=\(message)"
+    }
+
+    private static func readPort(from pipe: FileHandle, until deadline: DispatchTime) throws -> UInt16 {
+        var digits = [UInt8]()
+        // 最多五位數和換行。分段抵達時仍共用同一期限。
+        while digits.count <= 5 {
+            try waitForPipe(pipe, event: POLLIN, until: deadline, timeout: .portTimeout)
+            guard let byte = try pipe.read(upToCount: 1)?.first else { throw FixtureError.closedPipe }
+            if byte == 10 {
+                guard let port = UInt16(String(decoding: digits, as: UTF8.self)), port != 0 else {
+                    throw FixtureError.invalidPort
+                }
+                return port
+            }
+            digits.append(byte)
+        }
+        throw FixtureError.invalidPort
     }
 
     func send(_ command: String) throws {
-        let completed = DispatchSemaphore(value: 0)
-        let result = WriteResult()
+        try Self.writeCommand(command, to: input.fileHandleForWriting)
+    }
+
+    private static func writeCommand(_ command: String, to pipe: FileHandle) throws {
+        let deadline = DispatchTime.now() + 1
+        let fd = pipe.fileDescriptor
+        // poll 後子程序也可能退出。只設定這個描述符，避免阻塞或收到 SIGPIPE。
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0,
+              fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
         let data = Data("\(command)\n".utf8)
-        DispatchQueue.global().async { [input] in
-            do { try input.fileHandleForWriting.write(contentsOf: data); result.set(nil) }
-            catch { result.set(error) }
-            completed.signal()
+        // 不超過 PIPE_BUF 的非阻塞寫入會整筆成功，或回報空間不足。
+        precondition(data.count <= PIPE_BUF)
+        while true {
+            try waitForPipe(pipe, event: POLLOUT, until: deadline, timeout: .commandTimeout(command))
+            let count = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if count == data.count { return }
+            guard count < 0 else { throw POSIXError(.EIO) }
+            if errno == EINTR || errno == EAGAIN { continue }
+            if errno == EPIPE { throw FixtureError.closedPipe }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        guard completed.wait(timeout: .now() + 1) == .success else {
-            stop()
-            _ = completed.wait(timeout: .now() + 1)
-            throw POSIXError(.ETIMEDOUT)
-        }
-        try result.throwIfFailed()
     }
 
     @discardableResult
@@ -144,11 +212,15 @@ private final class LoopbackFixture: @unchecked Sendable {
         _ = exit.wait(timeout: 1)
     }
 
-    deinit { stop() }
+    deinit {
+        stop()
+        if endpoint != nil && !process.isRunning && process.terminationStatus != 0 {
+            print("WebSocket fixture stopped after announcing port: \(diagnostics)")
+        }
+    }
 }
 
-// 每個案例會同步等待子程序的管線讀寫。避免多個等待者佔滿工作執行緒，
-// 讓讀取已就緒埠號的工作也排到逾時。只限制這組測試，保留原有期限。
+// 每個案例都會啟動子程序並等待 WebSocket 回呼，避免同時佔用多個測試執行緒。
 @Suite(.serialized) struct ServerTouchSourceDisconnectTests {
     private func frameMessage(phase: String) -> String {
         "{\"type\":\"frame\",\"device\":7,\"seq\":2,\"t\":2,\"touches\":[{\"id\":42,\"cid\":1,\"phase\":\"\(phase)\",\"x\":0.3,\"y\":0.5}]}"
