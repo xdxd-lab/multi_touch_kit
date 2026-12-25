@@ -16,6 +16,7 @@ swift build -c release --product mtk-server
 | `--no-udp` | 不送 UDP JSON |
 | `--ws PORT` | WebSocket 埠（預設 7778） |
 | `--ws-lan` | WebSocket 開放給區網（預設只接受本機） |
+| `--ws-allow-origin ORIGIN` | 只允許指定的網頁來源連線 WebSocket，可重複（預設不檢查），見[限制網頁來源](#限制網頁來源) |
 | `--no-ws` | 不開 WebSocket |
 | `--tuio HOST:PORT` | TUIO 1.1 目的地（預設 `127.0.0.1:3333`） |
 | `--no-tuio` | 不送 TUIO |
@@ -148,6 +149,21 @@ macOS 記錄授權時看的是程式的簽章身分（designated requirement）�
 
 UDP JSON 與 TUIO 沒有這項上限：伺服器不保留待送資料，送不出去的 datagram 會直接丟棄。
 
+### 限制網頁來源
+
+WebSocket 不受瀏覽器同源政策限制，預設時這台 Mac 的瀏覽器開啟的任何網頁都可能連上 `mtk-server`，讀取觸控並要求[暫停手勢](#gestures-暫停手勢合成本機-websocket-用戶端送出)。指定 `--ws-allow-origin` 後，只有清單內的網頁來源可以連線：
+
+```sh
+.build/release/mtk-server --ws-allow-origin https://example.com --ws-allow-origin http://localhost:8000
+```
+
+- 來源寫成 `scheme://host[:port]`，結尾不加 `/`，不含路徑，也不支援萬用字元。scheme、host、port 必須完全相同（不分大小寫，`http` 的 80 與 `https` 的 443 可省略）。`localhost` 與 `127.0.0.1` 是不同來源。格式錯誤時 `mtk-server` 會印出原因並以狀態碼 2 結束。
+- 不在清單內的網頁會收到 HTTP 400 並被斷線，不會收到 `hello` 或任何觸控，送出的要求也不會處理。伺服器紀錄出現「WebSocket 拒絕網頁來源」，每 10 秒最多一行，並註明略過幾次。
+- **沒有 `Origin` 標頭的用戶端照常連線**，包括 Python 範例、Node.js、Swift 的 `URLSession`（`mtk-viewer`）。UDP 與 TUIO 不受影響。
+- **這不是身分驗證，只能防網頁**：瀏覽器會自動送出 `Origin`，網頁不能更改，但其他程式可以不送或任意偽造。
+- 以檔案開啟的網頁（`file://`，例如直接開啟 `Examples/web/index.html`）來源是 `null`，預設不放行。可以加上 `--ws-allow-origin null`，但**任何網站都能用 sandbox iframe 送出同樣的 `null`**，等於不再限制網頁。建議改用本機網頁伺服器（例如 `python3 -m http.server 8000 --bind 127.0.0.1`），再允許 `http://localhost:8000`。
+- 搭配 `--ws-lan` 時使用同一份清單，不另加限制：檢查只看來源，與連線從哪裡來無關。它擋得住其他電腦上的網頁，擋不住區網內的其他程式，這些程式仍可讀取觸控，所以只在可信任的網路使用 `--ws-lan`。暫停手勢仍只接受 loopback。
+
 ## `display`：觸控螢幕對應的顯示器改變（只有 WebSocket）
 
 ```json
@@ -169,10 +185,10 @@ ws.send(JSON.stringify({ type: "gestures", paused: false })) // 解除這條連�
 
 - 用文字訊息送 UTF-8 JSON，最多 256 bytes。`paused` 必須是布林值。其他類型、格式錯誤、過長或二進位訊息會被忽略。伺服器不回覆確認，舊版會忽略要求。
 - 每條連線只有一個暫停狀態，重複設定不累加。只要任一條連線要求暫停，系統手勢就維持暫停。送出 `false` 或伺服器偵測到斷線時解除該連線的要求。重新連線後須重送。
-- 只接受來自 loopback 的連線，即使開啟 `--ws-lan` 亦同。請連到 `127.0.0.1` 或 `[::1]`。這項檢查只看連線對端，沒有驗證網頁來源。能連上本機 WebSocket 的網頁也能暫停手勢。
+- 只接受來自 loopback 的連線，即使開啟 `--ws-lan` 亦同。請連到 `127.0.0.1` 或 `[::1]`。這項檢查只看連線對端。預設不檢查網頁來源，所以這台 Mac 的瀏覽器開啟的任何網頁都可能暫停手勢，可用 [`--ws-allow-origin`](#限制網頁來源) 限制。
 - 暫停範圍是整個伺服器的[手勢合成](gestures.md)，所有用戶端仍會收到觸點。沒啟用手勢時，要求不會啟用手勢或改變輸出。
 
-可用 Node.js 22.4 以上版本執行本機整合測試。測試以模擬觸控、動態埠及 dry-run 驗證多連線、斷線與三種輸出，另測未啟用手勢的情況。測試手勢辨識需有可對應的顯示器。
+可用 Node.js 22.4 以上版本執行本機整合測試。測試以模擬觸控、動態埠及 dry-run 驗證多連線、斷線與三種輸出，另測未啟用手勢與限制網頁來源的情況。測試手勢辨識需有可對應的顯示器。
 
 ```sh
 swift build --product mtk-server

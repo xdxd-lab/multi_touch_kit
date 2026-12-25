@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
+import { connect } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const pause = JSON.stringify({ type: 'gestures', paused: true })
@@ -16,7 +17,23 @@ async function until(predicate, label) {
   }
 }
 
-async function run(enabled) {
+// 以原始 socket 指定 Origin，握手後立刻要求暫停。回傳斷線前收到的所有資料
+async function pauseAs(origin, port) {
+  const socket = connect(port, '127.0.0.1'), closed = once(socket, 'close')
+  let received = ''
+  socket.setTimeout(5000, () => socket.destroy(Error('逾時，等待伺服器斷線')))
+  socket.setEncoding('latin1').on('data', text => { received += text })
+  const body = Buffer.from(pause)
+  socket.write(Buffer.concat([Buffer.from([
+    'GET / HTTP/1.1', 'Host: 127.0.0.1', 'Upgrade: websocket', 'Connection: Upgrade',
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13', 'Origin: ' + origin, '', ''
+  ].join('\r\n')), Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]), body]))
+  await closed
+  return received
+}
+
+// checkOrigin：以 --ws-allow-origin 啟動。Node.js 的 WebSocket 不送 Origin，其餘流程應完全相同
+async function run(enabled, checkOrigin = false) {
   const udp = createSocket('udp4'), tuio = createSocket('udp4')
   const counts = { frame: 0, udp: 0, tuio: 0 }
   udp.on('message', data => { if (JSON.parse(data).type === 'frame') counts.udp++ })
@@ -32,7 +49,8 @@ async function run(enabled) {
     server = spawn(process.argv[2] ?? '.build/debug/mtk-server', [
       '--simulate-pattern', 'calibration', '--ws', '0',
       '--udp', '127.0.0.1:' + udp.address().port, '--tuio', '127.0.0.1:' + tuio.address().port,
-      ...(enabled ? ['--gestures-dry-run'] : [])
+      ...(enabled ? ['--gestures-dry-run'] : []),
+      ...(checkOrigin ? ['--ws-allow-origin', 'https://example.com'] : [])
     ], { env, stdio: ['ignore', 'pipe', 'inherit'] })
     server.stdout.setEncoding('utf8').on('data', text => { log += text })
     const url = () => log.match(/ws:\/\/127\.0\.0\.1:[1-9]\d*(?=\n)/)?.[0]
@@ -47,6 +65,14 @@ async function run(enabled) {
     a.send('{"type":"gestures","paused":1}')
     a.send(Buffer.from(pause))
     if (enabled) await until(() => gestures() > before, '初始手勢')
+    if (checkOrigin) {
+      const received = await pauseAs('https://evil.example', new URL(url()).port)
+      assert.match(received, /^HTTP\/1\.1 400 /)
+      assert.doesNotMatch(received, /"type"/)
+      await until(() => log.includes('拒絕網頁來源：https://evil.example'), '拒絕紀錄')
+      const atReject = gestures()
+      await until(() => gestures() > atReject, '拒絕後手勢仍運作')
+    }
     assert.deepEqual(transitions(), [])
     a.send(pause)
     a.send(pause)
@@ -87,7 +113,7 @@ async function run(enabled) {
     } else {
       assert.deepEqual(transitions(), [])
     }
-    console.log('PASS', { enabled, counts, transitions: transitions() })
+    console.log('PASS', { enabled, checkOrigin, counts, transitions: transitions() })
   } catch (error) {
     console.error(log, counts)
     throw error
@@ -107,3 +133,4 @@ async function run(enabled) {
 
 await run(true)
 await run(false)
+await run(true, true)

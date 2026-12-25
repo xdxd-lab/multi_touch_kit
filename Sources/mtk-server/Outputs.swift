@@ -91,9 +91,12 @@ final class WebSocketHub: @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     private let handshakeTimeout: Double
     private let maxPendingMessages: Int
+    private let originGate: WebOriginGate?
 
-    /// - Parameter lan: false 時只接受本機（loopback）連線
-    init(port: UInt16, lan: Bool, queue: DispatchQueue,
+    /// - Parameters:
+    ///   - lan: false 時只接受本機（loopback）連線
+    ///   - allowedOrigins: 允許的網頁來源（`WebOriginGate.normalize` 的結果）；空的表示不檢查
+    init(port: UInt16, lan: Bool, allowedOrigins: Set<String> = [], queue: DispatchQueue,
          handshakeTimeout: Double = defaultHandshakeTimeout, maxPendingMessages: Int = defaultMaxPendingMessages,
          setGesturesPaused: @escaping @Sendable (Bool) -> Void,
          hello: @escaping @Sendable () -> String, log: @escaping @Sendable (String) -> Void) throws {
@@ -103,9 +106,14 @@ final class WebSocketHub: @unchecked Sendable {
         self.log = log
         self.handshakeTimeout = handshakeTimeout
         self.maxPendingMessages = maxPendingMessages
+        let originGate = allowedOrigins.isEmpty ? nil : WebOriginGate(allowed: allowedOrigins, log: log)
+        self.originGate = originGate
         let parameters = NWParameters.tcp
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = true
+        if let originGate {
+            options.setClientRequestHandler(queue) { _, headers in originGate.respond(to: headers) }
+        }
         parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
         parameters.allowLocalEndpointReuse = true
         if !lan { parameters.requiredInterfaceType = .loopback }
@@ -150,6 +158,14 @@ final class WebSocketHub: @unchecked Sendable {
             case .ready:
                 client.handshakeDeadline?.cancel()
                 client.handshakeDeadline = nil
+                if originGate != nil {
+                    // 被拒絕的連線也會進入 .ready：不送 hello、不讀取訊息，直接斷線
+                    guard WebOriginGate.accepted(client.connection) else {
+                        disconnect(key)
+                        return
+                    }
+                    receive(on: client.connection)
+                }
                 send(Data(hello().utf8), to: client)
                 client.ready = true
                 log("WebSocket 用戶端連線：\(client.connection.endpoint)")
@@ -167,7 +183,8 @@ final class WebSocketHub: @unchecked Sendable {
         client.handshakeDeadline = deadline
         queue.asyncAfter(deadline: .now() + handshakeTimeout, execute: deadline)
         connection.start(queue: queue)
-        receive(on: connection)
+        // 檢查來源時，通過後才開始讀取
+        if originGate == nil { receive(on: connection) }
     }
 
     private func disconnect(_ key: ObjectIdentifier) {
