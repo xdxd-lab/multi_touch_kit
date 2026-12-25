@@ -386,8 +386,9 @@ final class ServerRuntime: @unchecked Sendable {
     }
 
     private func handle(_ frame: TouchFrame) {
-        gestures?.handle(frame)
+        // 先送網路再處理手勢：手勢會等 WindowServer（查詢顯示器 bounds、送出事件），不要拖慢這個 frame 的輸出
         outputs.send(frame)
+        gestures?.handle(frame)
         if options.verbose {
             for t in frame.touches where t.phase != .stationary {
                 print(String(format: "裝置 %d  touch %llu（cid %d）%@  x=%.4f y=%.4f",
