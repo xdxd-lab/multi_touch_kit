@@ -130,9 +130,12 @@ public struct GestureRecognizer: Sendable {
     private var state = State.idle
     /// 目前在螢幕上的手指
     private var down: [UInt64: CGPoint] = [:]
-    /// 這次手勢中每根手指的起點與落下順序
-    private var starts: [UInt64: CGPoint] = [:]
-    private var order: [UInt64] = []
+    /// 目前在螢幕上每根手指的起點與落下順序。手指離開就移除：只要還有一指按住，手勢就不會結束，
+    /// 留著會隨點擊次數累積。前提是同一次手勢中不重用編號（`Touch.id` 遞增，符合）
+    private(set) var starts: [UInt64: CGPoint] = [:]
+    private(set) var order: [UInt64] = []
+    /// 這次手勢最先落下的兩指的起點：點擊在手指離開後才判定，所以另外保留
+    private var tapPoints: [CGPoint] = []
     /// 這次手勢中任一手指離起點的最大距離
     private var maxMovement = 0.0
     /// 手勢決定前每個 frame 的手指位置，決定後用來計算速度（快速甩動時手勢可能只持續幾個 frame）
@@ -178,6 +181,7 @@ public struct GestureRecognizer: Sendable {
                 if starts[t.id] == nil {
                     starts[t.id] = t.position
                     order.append(t.id)
+                    if tapPoints.count < 2 { tapPoints.append(t.position) }
                 }
                 down[t.id] = t.position
             } else if down[t.id] != nil {
@@ -205,11 +209,17 @@ public struct GestureRecognizer: Sendable {
             // 還在等待其他手指時就放開（快速甩動）：以放開前的狀態立刻決定手勢
             if !lifted.isEmpty, maxMovement > configuration.tapSlop {
                 out += decide(fingers: max(fingers, down.count), elapsed: .infinity,
-                              downIDs: order.filter { down[$0] != nil }, at: time, lifting: true)
+                              downIDs: order, at: time, lifting: true)
             }
         }
-        for id in lifted.keys { down[id] = nil }
-        let downIDs = order.filter { down[$0] != nil }
+        if !lifted.isEmpty {
+            for id in lifted.keys {
+                down[id] = nil
+                starts[id] = nil
+            }
+            order.removeAll { lifted[$0] != nil }
+        }
+        let downIDs = order
 
         switch state {
         case .idle:
@@ -415,8 +425,7 @@ public struct GestureRecognizer: Sendable {
     // MARK: - 決定手勢
 
     private mutating func tap(fingers: Int, duration: Double, at time: Double) -> [GestureEvent] {
-        let points = order.compactMap { starts[$0] }
-        guard let first = points.first else { return [] }
+        guard let first = tapPoints.first else { return [] }
         // 長按：放開時才確定為右鍵（按住期間移動或加入第二指都會變成其他手勢）。
         // 長按期間的慢速漂移（未達拖曳條件，slowDragSlop 以內）仍算長按
         if fingers == 1, duration >= configuration.longPressDuration, maxMovement <= configuration.slowDragSlop {
@@ -430,7 +439,7 @@ public struct GestureRecognizer: Sendable {
             return [.mouseDown(.left, first, clickCount: n), .mouseUp(.left, first, clickCount: n)]
         case 2 where duration <= configuration.twoFingerTapMaxDuration:
             // 右鍵選單以兩指中點為基準：先把游標移過去，選單出現在游標位置
-            let c = centroid(Array(points.prefix(2)))
+            let c = centroid(tapPoints)
             return [.pointer(c), .mouseDown(.right, c, clickCount: 1), .mouseUp(.right, c, clickCount: 1)]
         default:
             return []
@@ -516,6 +525,7 @@ public struct GestureRecognizer: Sendable {
         state = .idle
         starts.removeAll()
         order.removeAll()
+        tapPoints.removeAll()
         maxMovement = 0
         pendingHistory.removeAll()
         twoFingersSince = nil
