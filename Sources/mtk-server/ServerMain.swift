@@ -29,6 +29,8 @@ struct ServerOptions {
     var udpTargets = ["127.0.0.1:7777"]
     var wsPort: UInt16? = 7778
     var wsLAN = false
+    /// 允許的網頁來源（已正規化）；空的表示不檢查
+    var wsAllowedOrigins: Set<String> = []
     var tuioTarget: String? = "127.0.0.1:3333"
     var exclusive = true
     var vendorID: Int?
@@ -55,6 +57,9 @@ struct ServerOptions {
       --no-udp          不送 UDP JSON
       --ws PORT         WebSocket 埠（預設 7778）
       --ws-lan          WebSocket 開放給區網（預設只接受本機）
+      --ws-allow-origin ORIGIN  只允許這些網頁來源連線 WebSocket，可重複指定（預設不檢查）
+                        例：https://example.com、http://localhost:8000；以檔案開啟的網頁為 null
+                        沒有來源的原生程式不受影響（風險與限制見 docs/server-protocol.md）
       --no-ws           不開 WebSocket
       --tuio HOST:PORT  TUIO 1.1 目的地（預設 127.0.0.1:3333）
       --no-tuio         不送 TUIO
@@ -103,6 +108,12 @@ struct ServerOptions {
                 guard let port = UInt16(exactly: args.integer(for: a, "埠號")) else { args.fail("--ws 需要 0–65535 的埠號") }
                 o.wsPort = port
             case "--ws-lan": o.wsLAN = true
+            case "--ws-allow-origin":
+                let text = args.value(for: a, "網頁來源")
+                guard let origin = WebOriginGate.normalize(text) else {
+                    args.fail("--ws-allow-origin 需要 scheme://host[:port]，結尾不加 /，或 null（收到「\(text)」）")
+                }
+                o.wsAllowedOrigins.insert(origin)
             case "--no-ws": o.wsPort = nil
             case "--tuio": o.tuioTarget = target(a)
             case "--no-tuio": o.tuioTarget = nil
@@ -146,6 +157,7 @@ struct ServerOptions {
                            || o.gesturesRotationGain != nil || o.gesturesMagnifyExponent != nil || o.gesturesMomentumGain != nil) {
             print("注意：--gestures-* 選項需搭配 --gestures 才會生效")
         }
+        if o.wsPort == nil && !o.wsAllowedOrigins.isEmpty { print("注意：--no-ws 時 --ws-allow-origin 沒有作用") }
         return o
     }
 }
@@ -246,10 +258,14 @@ final class ServerRuntime: @unchecked Sendable {
         if options.gestures { startGestures() }
         if let port = options.wsPort {
             do {
-                outputs.webSocket = try WebSocketHub(port: port, lan: options.wsLAN, queue: queue,
+                outputs.webSocket = try WebSocketHub(port: port, lan: options.wsLAN,
+                                             allowedOrigins: options.wsAllowedOrigins, queue: queue,
                                              setGesturesPaused: { [gestures] in gestures?.setPaused($0) },
                                              hello: { [self] in TouchJSON.hello(server: "mtk-server", devices: devices, display: display) },
                                              log: { print($0) })
+                if !options.wsAllowedOrigins.isEmpty {
+                    print("WebSocket 只允許網頁來源：\(options.wsAllowedOrigins.sorted().joined(separator: ", "))")
+                }
             } catch {
                 print("無法開啟 WebSocket 埠 \(port)：\(error)")
                 exit(1)

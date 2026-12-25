@@ -68,7 +68,7 @@ import Testing
 }
 
 /// 使用動態埠的 WebSocketHub。與伺服器相同，所有存取都在同一個序列 queue 上。
-private final class HubFixture: @unchecked Sendable {
+final class HubFixture: @unchecked Sendable {
     private let queue = DispatchQueue(label: "test.websocket-hub")
     private let hub: WebSocketHub
     private let events = Events()
@@ -85,9 +85,10 @@ private final class HubFixture: @unchecked Sendable {
     var pauses: [Bool] { events.sync { $0.pauses } }
     var hasClients: Bool { queue.sync { hub.hasClients } }
 
-    init(handshakeTimeout: Double = WebSocketHub.defaultHandshakeTimeout) async throws {
+    init(handshakeTimeout: Double = WebSocketHub.defaultHandshakeTimeout, allowedOrigins: Set<String> = []) async throws {
         let events = events
-        hub = try WebSocketHub(port: 0, lan: false, queue: queue, handshakeTimeout: handshakeTimeout,
+        hub = try WebSocketHub(port: 0, lan: false, allowedOrigins: allowedOrigins, queue: queue,
+                               handshakeTimeout: handshakeTimeout,
                                setGesturesPaused: { value in events.sync { $0.pauses.append(value) } },
                                hello: { "hello" },
                                log: { line in events.sync { $0.logs.append(line) } })
@@ -109,7 +110,7 @@ private final class HubFixture: @unchecked Sendable {
     }
 }
 
-private final class HealthyClient {
+final class HealthyClient {
     private let session = URLSession(configuration: .ephemeral)
     private let task: URLSessionWebSocketTask
 
@@ -130,8 +131,8 @@ private final class HealthyClient {
     }
 }
 
-/// 直接操作 socket，才能停在握手前或停止讀取
-private final class RawClient {
+/// 直接操作 socket，才能停在握手前、停止讀取或指定 Origin
+final class RawClient {
     private var fd: Int32
 
     init(port: UInt16) throws {
@@ -151,22 +152,39 @@ private final class RawClient {
     }
 
     func handshake() throws {
-        try write(Array(("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").utf8))
+        try #require(try handshake(headers: []).hasPrefix("HTTP/1.1 101 "))
+    }
+
+    /// 送出握手（`early` 接在握手後一起送出），回傳回應的標頭區段
+    func handshake(headers: [String], early: String? = nil) throws -> String {
+        let lines = ["GET / HTTP/1.1", "Host: 127.0.0.1", "Upgrade: websocket", "Connection: Upgrade",
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"] + headers
+        try write(Array((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8) + (early.map(Self.textFrame) ?? []))
         // 依協定等到 101 回應才能送訊息；提早送的訊息，Network.framework 偶爾不會交給伺服器
         var response: [UInt8] = [], byte: UInt8 = 0
         while !response.suffix(4).elementsEqual("\r\n\r\n".utf8) {
             try #require(read(fd, &byte, 1) == 1)
             response.append(byte)
         }
-        try #require(String(decoding: response, as: UTF8.self).hasPrefix("HTTP/1.1 101 "))
+        return String(decoding: response, as: UTF8.self)
     }
 
-    /// 用戶端送出的 frame 必須加遮罩；這裡用全零遮罩
-    func sendText(_ text: String) throws {
+    func sendText(_ text: String) throws { try write(Self.textFrame(text)) }
+
+    /// 用戶端送出的 frame 必須加遮罩；這裡用全零遮罩。只支援 125 bytes 以內
+    private static func textFrame(_ text: String) -> [UInt8] {
         let bytes = Array(text.utf8)
-        try #require(bytes.count < 126)
-        try write([0x81, 0x80 | UInt8(bytes.count), 0, 0, 0, 0] + bytes)
+        return [0x81, 0x80 | UInt8(bytes.count), 0, 0, 0, 0] + bytes
+    }
+
+    /// 讀一則伺服器送來的短文字訊息（125 bytes 以內）
+    func nextText() throws -> String {
+        var header = [UInt8](repeating: 0, count: 2)
+        try #require(recv(fd, &header, 2, MSG_WAITALL) == 2)
+        try #require(header[0] == 0x81 && header[1] < 126)
+        var body = [UInt8](repeating: 0, count: Int(header[1]))
+        try #require(recv(fd, &body, body.count, MSG_WAITALL) == body.count)
+        return String(decoding: body, as: UTF8.self)
     }
 
     private func write(_ bytes: [UInt8]) throws {
@@ -174,17 +192,22 @@ private final class RawClient {
     }
 
     /// 讀完剩餘資料並等到對方斷線（EOF 或 RST）；逾時回傳 false
-    func drainUntilClosed(timeout: Double) -> Bool {
+    func drainUntilClosed(timeout: Double) -> Bool { readUntilClosed(timeout: timeout) != nil }
+
+    /// 對方斷線前送來的所有資料；逾時回傳 nil
+    func readUntilClosed(timeout: Double) -> [UInt8]? {
+        var received: [UInt8] = []
         var interval = timeval(tv_sec: 0, tv_usec: 100_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
         var buffer = [UInt8](repeating: 0, count: 65536)
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             let count = read(fd, &buffer, buffer.count)
-            if count == 0 { return true }
-            if count < 0, errno != EAGAIN, errno != EINTR { return true }
+            if count == 0 { return received }
+            if count < 0, errno != EAGAIN, errno != EINTR { return received }
+            if count > 0 { received += buffer[..<count] }
         }
-        return false
+        return nil
     }
 
     func close() {
