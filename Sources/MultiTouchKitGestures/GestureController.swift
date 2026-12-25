@@ -40,8 +40,13 @@ public final class GestureController: @unchecked Sendable {
     private let _displayID = Locked<CGDirectDisplayID?>(nil)
     private let _frontmostBundleID = Locked<String?>(nil)
     private let _logHandler = Locked<(@Sendable (String) -> Void)?>(nil)
-    /// 顯示器的全域 Quartz bounds。查詢要數 µs，所以每個 frame 只查一次（見 `handle`）
+    /// 查詢顯示器的全域 Quartz bounds。CGDisplayBounds 每次都同步等待 WindowServer 回覆（平常約 0.1–0.2 ms，
+    /// 忙碌時數 ms），會卡住觸控佇列，所以結果有期限地快取（見 `mappingBounds`）
     private let displayBounds: @Sendable (CGDirectDisplayID) -> CGRect
+    /// 快取的 bounds 最多用多久（秒）
+    static let boundsMaxAge = 0.5
+    /// 目前時間（秒）；測試時可替換
+    private let clock: @Sendable () -> Double
     private var observers: [NSObjectProtocol] = []
 
     // 以下只在 queue 上存取
@@ -54,6 +59,7 @@ public final class GestureController: @unchecked Sendable {
     private var ignoredTouchIDs: Set<UInt64> = []
     private var watchdog: DispatchSourceTimer?
     private var lastFrameTime = 0.0
+    private var cachedBounds: (displayID: CGDirectDisplayID, rect: CGRect, time: Double)?
     private var stopped = false
 
     /// - Parameters:
@@ -64,10 +70,12 @@ public final class GestureController: @unchecked Sendable {
     }
 
     init(configuration: Configuration, queue: DispatchQueue, output: GestureOutput,
+         clock: @escaping @Sendable () -> Double = { Double(MultiTouchClock.now()) / 1e9 },
          displayBounds: @escaping @Sendable (CGDirectDisplayID) -> CGRect) {
         self.configuration = configuration
         self.queue = queue
         self.output = output
+        self.clock = clock
         self.displayBounds = displayBounds
         recognizer = GestureRecognizer(configuration: configuration.recognizer)
     }
@@ -139,7 +147,7 @@ public final class GestureController: @unchecked Sendable {
     /// `displayID` 為 nil（找不到顯示器）時只追蹤手指、不送出事件；進行中的手勢會被取消並放開按鍵
     public func handle(_ frame: TouchFrame) {
         guard !stopped else { return }
-        lastFrameTime = Double(MultiTouchClock.now()) / 1e9
+        lastFrameTime = clock()
         defer { updateWatchdog() }
         let wasEmpty = activeTouchIDs.isEmpty
         for t in frame.touches {
@@ -173,9 +181,8 @@ public final class GestureController: @unchecked Sendable {
             }
             return
         }
-        // 與 ScreenMapping(displayID:).globalPoint 相同的換算，但同一個 frame 的手指共用一次 bounds 查詢。
-        // 不跨 frame 快取：解析度、排列、旋轉改變時 displayID 可能不變，每個 frame 重查才一定用到新的 bounds
-        let bounds = touches.isEmpty ? .zero : displayBounds(displayID)
+        // 與 ScreenMapping(displayID:).globalPoint 相同的換算，但所有手指共用一份 bounds
+        let bounds = touches.isEmpty ? .zero : mappingBounds(of: displayID, newSequence: wasEmpty)
         let mapped = touches.map {
             GestureTouch(id: $0.id,
                          position: CGPoint(x: bounds.origin.x + $0.x * bounds.width, y: bounds.origin.y + $0.y * bounds.height),
@@ -183,6 +190,16 @@ public final class GestureController: @unchecked Sendable {
         }
         send(recognizer.process(mapped, at: time))
         updateTimer()
+    }
+
+    /// 換算座標用的 bounds。解析度、排列、旋轉改變時 displayID 可能不變，也不能假設呼叫端會通知，所以：
+    /// 第一根手指落下時一定重查（點擊位置不會用到舊的 bounds），手勢進行中最多沿用 `boundsMaxAge` 秒
+    private func mappingBounds(of displayID: CGDirectDisplayID, newSequence: Bool) -> CGRect {
+        if !newSequence, let cachedBounds, cachedBounds.displayID == displayID,
+           lastFrameTime - cachedBounds.time < Self.boundsMaxAge { return cachedBounds.rect }
+        let rect = displayBounds(displayID)
+        cachedBounds = (displayID, rect, lastFrameTime)
+        return rect
     }
 
     /// 取消進行中的手勢並放開所有按住的鍵（裝置移除、睡眠等）。之後的觸控照常處理。
