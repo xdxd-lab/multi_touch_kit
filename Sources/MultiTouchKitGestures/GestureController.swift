@@ -40,7 +40,8 @@ public final class GestureController: @unchecked Sendable {
     private let _displayID = Locked<CGDirectDisplayID?>(nil)
     private let _frontmostBundleID = Locked<String?>(nil)
     private let _logHandler = Locked<(@Sendable (String) -> Void)?>(nil)
-    private let mapPoint: @Sendable (CGDirectDisplayID, Double, Double) -> CGPoint
+    /// 顯示器的全域 Quartz bounds。查詢要數 µs，所以每個 frame 只查一次（見 `handle`）
+    private let displayBounds: @Sendable (CGDirectDisplayID) -> CGRect
     private var observers: [NSObjectProtocol] = []
 
     // 以下只在 queue 上存取
@@ -59,17 +60,15 @@ public final class GestureController: @unchecked Sendable {
     ///   - queue: 觸控來源的佇列（通常是 `MultiTouchManager.queue`）
     ///   - output: 送出端，例如 `CGEventGestureOutput` 或 dry-run 用的 `LoggingGestureOutput`
     public convenience init(configuration: Configuration = .init(), queue: DispatchQueue, output: GestureOutput) {
-        self.init(configuration: configuration, queue: queue, output: output) { displayID, x, y in
-            ScreenMapping(displayID: displayID).globalPoint(x: x, y: y)
-        }
+        self.init(configuration: configuration, queue: queue, output: output, displayBounds: { CGDisplayBounds($0) })
     }
 
     init(configuration: Configuration, queue: DispatchQueue, output: GestureOutput,
-         mapPoint: @escaping @Sendable (CGDirectDisplayID, Double, Double) -> CGPoint) {
+         displayBounds: @escaping @Sendable (CGDirectDisplayID) -> CGRect) {
         self.configuration = configuration
         self.queue = queue
         self.output = output
-        self.mapPoint = mapPoint
+        self.displayBounds = displayBounds
         recognizer = GestureRecognizer(configuration: configuration.recognizer)
     }
 
@@ -174,8 +173,13 @@ public final class GestureController: @unchecked Sendable {
             }
             return
         }
+        // 與 ScreenMapping(displayID:).globalPoint 相同的換算，但同一個 frame 的手指共用一次 bounds 查詢。
+        // 不跨 frame 快取：解析度、排列、旋轉改變時 displayID 可能不變，每個 frame 重查才一定用到新的 bounds
+        let bounds = touches.isEmpty ? .zero : displayBounds(displayID)
         let mapped = touches.map {
-            GestureTouch(id: $0.id, position: mapPoint(displayID, $0.x, $0.y), isDown: !$0.phase.isTerminal)
+            GestureTouch(id: $0.id,
+                         position: CGPoint(x: bounds.origin.x + $0.x * bounds.width, y: bounds.origin.y + $0.y * bounds.height),
+                         isDown: !$0.phase.isTerminal)
         }
         send(recognizer.process(mapped, at: time))
         updateTimer()
