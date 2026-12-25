@@ -66,8 +66,8 @@ final class RecordingOutput: GestureOutput, @unchecked Sendable {
         let output = RecordingOutput()
         var config = GestureController.Configuration()
         config.excludedBundleIDs = exclude
-        let c = GestureController(configuration: config, queue: queue, output: output) { _, x, y in
-            CGPoint(x: x * 1000, y: y * 1000)
+        let c = GestureController(configuration: config, queue: queue, output: output) { _ in
+            CGRect(x: 0, y: 0, width: 1000, height: 1000)
         }
         c.displayID = 1 // 合成顯示器 ID，保留 displayID 為 nil 時的取消路徑
         return (c, output)
