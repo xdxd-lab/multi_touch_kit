@@ -58,21 +58,33 @@ private final class ExitSignal: @unchecked Sendable {
     }
 }
 
-private final class PortRead: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Data?
-    func set(_ data: Data) { lock.lock(); value = data; lock.unlock() }
-    var data: Data? { lock.lock(); defer { lock.unlock() }; return value }
+private enum FixtureError: Error {
+    case portTimeout
+    case commandTimeout(String)
+    case invalidPort
+    case closedPipe
 }
 
-private final class WriteResult: @unchecked Sendable {
-    private let lock = NSLock()
-    private var failure: Error?
-    func set(_ error: Error?) { lock.lock(); failure = error; lock.unlock() }
-    func throwIfFailed() throws { lock.lock(); let error = failure; lock.unlock(); if let error { throw error } }
+/// 直接等管線就緒。若把讀寫排到全域佇列，測試本身可能佔住執行緒，
+/// 即使子程序已印出埠號，讀取工作仍會排到逾時。
+private func waitForPipe(_ handle: FileHandle, event: Int32, until deadline: DispatchTime,
+                         timeout: FixtureError) throws {
+    var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(event), revents: 0)
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline.uptimeNanoseconds else { throw timeout }
+        let milliseconds = (deadline.uptimeNanoseconds - now + 999_999) / 1_000_000
+        let result = poll(&descriptor, 1, Int32(milliseconds))
+        if result == 0 { throw timeout }
+        if result < 0 {
+            if errno == EINTR { continue }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard descriptor.revents & descriptor.events != 0 else { throw FixtureError.closedPipe }
+        return
+    }
 }
 
-/// Subprocess and pipe operations have fixed deadlines; timeout cleanup escalates terminate → SIGKILL and waits.
 private final class LoopbackFixture: @unchecked Sendable {
     private let process = Process()
     private let input = Pipe()
@@ -95,37 +107,60 @@ private final class LoopbackFixture: @unchecked Sendable {
         process.terminationHandler = { [exit] _ in exit.markExited() }
         try process.run()
 
-        let read = DispatchSemaphore(value: 0)
-        let portData = PortRead()
-        DispatchQueue.global().async { [output, portData] in
-            portData.set(output.fileHandleForReading.availableData)
-            read.signal()
-        }
-        guard read.wait(timeout: .now() + 3) == .success,
-              let text = portData.data.flatMap({ String(data: $0, encoding: .utf8) }),
-              let port = UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let url = URL(string: "ws://127.0.0.1:\(port)/") else {
+        do {
+            let port = try Self.readPort(from: output.fileHandleForReading)
+            guard let url = URL(string: "ws://127.0.0.1:\(port)/") else { throw FixtureError.invalidPort }
+            endpoint = url
+        } catch {
             stop()
-            throw POSIXError(.ETIMEDOUT)
+            throw error
         }
-        self.endpoint = url
+    }
+
+    private static func readPort(from pipe: FileHandle) throws -> UInt16 {
+        let deadline = DispatchTime.now() + 3
+        var digits = [UInt8]()
+        // 最多五位數和換行。分段抵達時仍共用同一期限。
+        while digits.count <= 5 {
+            try waitForPipe(pipe, event: POLLIN, until: deadline, timeout: .portTimeout)
+            guard let byte = try pipe.read(upToCount: 1)?.first else { throw FixtureError.closedPipe }
+            if byte == 10 {
+                guard let port = UInt16(String(decoding: digits, as: UTF8.self)), port != 0 else {
+                    throw FixtureError.invalidPort
+                }
+                return port
+            }
+            digits.append(byte)
+        }
+        throw FixtureError.invalidPort
     }
 
     func send(_ command: String) throws {
-        let completed = DispatchSemaphore(value: 0)
-        let result = WriteResult()
+        try Self.writeCommand(command, to: input.fileHandleForWriting)
+    }
+
+    private static func writeCommand(_ command: String, to pipe: FileHandle) throws {
+        let deadline = DispatchTime.now() + 1
+        let fd = pipe.fileDescriptor
+        // poll 後子程序也可能退出。只設定這個描述符，避免阻塞或收到 SIGPIPE。
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0,
+              fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
         let data = Data("\(command)\n".utf8)
-        DispatchQueue.global().async { [input] in
-            do { try input.fileHandleForWriting.write(contentsOf: data); result.set(nil) }
-            catch { result.set(error) }
-            completed.signal()
+        // 不超過 PIPE_BUF 的非阻塞寫入會整筆成功，或回報空間不足。
+        precondition(data.count <= PIPE_BUF)
+        while true {
+            try waitForPipe(pipe, event: POLLOUT, until: deadline, timeout: .commandTimeout(command))
+            let count = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if count == data.count { return }
+            guard count < 0 else { throw POSIXError(.EIO) }
+            if errno == EINTR || errno == EAGAIN { continue }
+            if errno == EPIPE { throw FixtureError.closedPipe }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        guard completed.wait(timeout: .now() + 1) == .success else {
-            stop()
-            _ = completed.wait(timeout: .now() + 1)
-            throw POSIXError(.ETIMEDOUT)
-        }
-        try result.throwIfFailed()
     }
 
     @discardableResult
@@ -147,8 +182,7 @@ private final class LoopbackFixture: @unchecked Sendable {
     deinit { stop() }
 }
 
-// 每個案例會同步等待子程序的管線讀寫。避免多個等待者佔滿工作執行緒，
-// 讓讀取已就緒埠號的工作也排到逾時。只限制這組測試，保留原有期限。
+// 每個案例都會啟動子程序並等待 WebSocket 回呼，避免同時佔用多個測試執行緒。
 @Suite(.serialized) struct ServerTouchSourceDisconnectTests {
     private func frameMessage(phase: String) -> String {
         "{\"type\":\"frame\",\"device\":7,\"seq\":2,\"t\":2,\"touches\":[{\"id\":42,\"cid\":1,\"phase\":\"\(phase)\",\"x\":0.3,\"y\":0.5}]}"
