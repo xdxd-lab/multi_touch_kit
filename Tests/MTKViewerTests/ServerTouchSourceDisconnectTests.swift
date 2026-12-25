@@ -147,7 +147,9 @@ private final class LoopbackFixture: @unchecked Sendable {
     deinit { stop() }
 }
 
-@Suite struct ServerTouchSourceDisconnectTests {
+// 每個案例會同步等待子程序的管線讀寫。避免多個等待者佔滿工作執行緒，
+// 讓讀取已就緒埠號的工作也排到逾時。只限制這組測試，保留原有期限。
+@Suite(.serialized) struct ServerTouchSourceDisconnectTests {
     private func frameMessage(phase: String) -> String {
         "{\"type\":\"frame\",\"device\":7,\"seq\":2,\"t\":2,\"touches\":[{\"id\":42,\"cid\":1,\"phase\":\"\(phase)\",\"x\":0.3,\"y\":0.5}]}"
     }
