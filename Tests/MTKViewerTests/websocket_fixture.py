@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Loopback WebSocket fixture: hello, began frame, and orderly close."""
+import sys
+import time
+
+started = time.monotonic()
+
+def stage(name):
+    print(f"{name} +{time.monotonic() - started:.3f}s", file=sys.stderr, flush=True)
+
+stage("importing")
 import base64
 import hashlib
 import json
 import os
 import select
 import socket
-import sys
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -16,12 +24,14 @@ def read_command():
         raise TimeoutError("control pipe deadline expired")
     return os.read(sys.stdin.fileno(), 32)
 
+stage("binding")
 listener = socket.socket()
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", 0))
 listener.listen(1)
 listener.settimeout(5)
 print(listener.getsockname()[1], flush=True)
+stage("port flushed")
 conn, _ = listener.accept()
 conn.settimeout(5)
 request = b""

@@ -59,6 +59,7 @@ private final class ExitSignal: @unchecked Sendable {
 }
 
 private enum FixtureError: Error {
+    case startup(String)
     case portTimeout
     case commandTimeout(String)
     case invalidPort
@@ -89,36 +90,68 @@ private final class LoopbackFixture: @unchecked Sendable {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
+    private let log: FileHandle
     private let exit = ExitSignal()
     private var endpoint: URL?
     var url: URL { endpoint! }
 
     init(closeAfterHello: Bool = false, emptyHello: Bool = false, zeroZeroDevice: Bool = false) throws {
+        // 匿名暫存檔不會像管線一樣塞滿而阻塞埠號通知。初始化失敗時也由 FileHandle 回收。
+        guard let temporary = tmpfile() else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { fclose(temporary) }
+        let fd = dup(fileno(temporary))
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        log = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Tests/MTKViewerTests/websocket_fixture.py")
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-B", script.path]
+        // 只用標準函式庫，不載入本機的 site、.pth 或 sitecustomize。
+        process.arguments = ["-S", "-B", script.path]
             + (closeAfterHello ? ["--close-after-hello"] : [])
             + (emptyHello ? ["--empty-hello"] : [])
             + (zeroZeroDevice ? ["--zero-zero-device"] : [])
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = log
         process.terminationHandler = { [exit] _ in exit.markExited() }
-        try process.run()
 
+        let start = DispatchTime.now()
+        var elapsedMS: UInt64 { (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000 }
         do {
-            let port = try Self.readPort(from: output.fileHandleForReading)
+            try process.run()
+        } catch {
+            throw FixtureError.startup("launch failed after \(elapsedMS) ms: \(error)")
+        }
+
+        // 啟動子程序後只給準備階段 10 秒。收到埠號後才開始計算 hello 的 2 秒。
+        do {
+            let port = try Self.readPort(from: output.fileHandleForReading, until: .now() + 10)
             guard let url = URL(string: "ws://127.0.0.1:\(port)/") else { throw FixtureError.invalidPort }
             endpoint = url
+            if elapsedMS >= 3000 { print("Slow WebSocket fixture: ready in \(elapsedMS) ms, \(diagnostics)") }
         } catch {
+            let elapsed = elapsedMS
+            let running = process.isRunning
             stop()
-            throw error
+            throw FixtureError.startup("\(error) after \(elapsed) ms, runningAtFailure=\(running), after cleanup: \(diagnostics)")
         }
     }
 
-    private static func readPort(from pipe: FileHandle) throws -> UInt16 {
-        let deadline = DispatchTime.now() + 3
+    private var diagnostics: String {
+        let status = process.isRunning ? "running" :
+            (process.terminationReason == .exit ? "exit" : "signal") + "=\(process.terminationStatus)"
+        // 只讀尾端，保留 traceback 最後的原因。pread 不改動子程序仍可能使用的寫入位置。
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        var info = stat()
+        let fd = log.fileDescriptor
+        guard fstat(fd, &info) == 0 else { return "\(status), stderr unavailable" }
+        let count = pread(fd, &bytes, bytes.count, max(0, info.st_size - off_t(bytes.count)))
+        guard count >= 0 else { return "\(status), stderr unreadable" }
+        let message = count > 0 ? String(decoding: bytes.prefix(count), as: UTF8.self) : "<empty>"
+        return "\(status), stderr=\(message)"
+    }
+
+    private static func readPort(from pipe: FileHandle, until deadline: DispatchTime) throws -> UInt16 {
         var digits = [UInt8]()
         // 最多五位數和換行。分段抵達時仍共用同一期限。
         while digits.count <= 5 {
@@ -179,7 +212,12 @@ private final class LoopbackFixture: @unchecked Sendable {
         _ = exit.wait(timeout: 1)
     }
 
-    deinit { stop() }
+    deinit {
+        stop()
+        if endpoint != nil && !process.isRunning && process.terminationStatus != 0 {
+            print("WebSocket fixture stopped after announcing port: \(diagnostics)")
+        }
+    }
 }
 
 // 每個案例都會啟動子程序並等待 WebSocket 回呼，避免同時佔用多個測試執行緒。
