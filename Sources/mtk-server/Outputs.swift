@@ -5,6 +5,7 @@ import Network
 /// 非阻塞 UDP 傳送端（JSON 與 TUIO 共用）。
 /// 以 connect() 固定目的地：之後的 send() 不必每次查路由、複製位址（每 frame 的核心成本約少 1/4）。
 /// 沒有接收端時下一次 send 可能回傳 ECONNREFUSED，與 sendto 一樣忽略。
+/// 程式內沒有待送佇列：系統緩衝區滿或目的地未就緒時 send 立即失敗，該 datagram 直接丟棄，不會累積。
 final class UDPSender: @unchecked Sendable {
     let label: String
     private let fd: Int32
@@ -61,23 +62,47 @@ final class UDPSender: @unchecked Sendable {
 }
 
 /// WebSocket 伺服器：把 JSON 文字訊息廣播給所有連線（Network.framework）
+///
+/// Network.framework 不限制等待送出的訊息數，握手完成前送出的訊息也會一直保留；
+/// 累積數千則後釋放連線會遞迴過深而當機。因此只送給握手完成的連線，並限制每條連線的待送數。
 final class WebSocketHub: @unchecked Sendable {
+    /// 完成握手的期限（秒）。留時間給瀏覽器的「本機網路」授權詢問；等待期間不累積資料
+    static let defaultHandshakeTimeout = 30.0
+    /// 每條連線的待送上限（125 Hz 時約 4 秒，另有系統的 socket 緩衝）
+    static let defaultMaxPendingMessages = 500
+
+    private final class Client: @unchecked Sendable {
+        let connection: NWConnection
+        /// 握手完成且已送出 hello，可以接收廣播
+        var ready = false
+        /// 已交給 Network.framework、尚未寫入系統緩衝的訊息數
+        var pending = 0
+        var handshakeDeadline: DispatchWorkItem?
+
+        init(_ connection: NWConnection) { self.connection = connection }
+    }
+
     private let queue: DispatchQueue
     private let listener: NWListener
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var clients: [ObjectIdentifier: Client] = [:]
     private var pauseRequests: Set<ObjectIdentifier> = []
     private let setGesturesPaused: @Sendable (Bool) -> Void
     private let hello: @Sendable () -> String
     private let log: @Sendable (String) -> Void
+    private let handshakeTimeout: Double
+    private let maxPendingMessages: Int
 
     /// - Parameter lan: false 時只接受本機（loopback）連線
     init(port: UInt16, lan: Bool, queue: DispatchQueue,
+         handshakeTimeout: Double = defaultHandshakeTimeout, maxPendingMessages: Int = defaultMaxPendingMessages,
          setGesturesPaused: @escaping @Sendable (Bool) -> Void,
          hello: @escaping @Sendable () -> String, log: @escaping @Sendable (String) -> Void) throws {
         self.queue = queue
         self.setGesturesPaused = setGesturesPaused
         self.hello = hello
         self.log = log
+        self.handshakeTimeout = handshakeTimeout
+        self.maxPendingMessages = maxPendingMessages
         let parameters = NWParameters.tcp
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = true
@@ -99,45 +124,57 @@ final class WebSocketHub: @unchecked Sendable {
 
     func cancel() {
         listener.cancel()
-        for key in connections.keys { disconnect(key) }
+        for key in clients.keys { disconnect(key) }
     }
 
-    /// 有沒有已連線的用戶端（在 queue 上讀取）
-    var hasClients: Bool { !connections.isEmpty }
+    /// 有沒有完成握手的用戶端（在 queue 上讀取）
+    var hasClients: Bool { clients.values.contains { $0.ready } }
 
     func broadcast(_ text: String) {
-        guard !connections.isEmpty else { return }
+        guard hasClients else { return }
         broadcast(Data(text.utf8))
     }
 
     /// `data` 為 UTF-8 文字
     func broadcast(_ data: Data) {
-        for c in connections.values { send(data, to: c) }
+        for client in clients.values where client.ready { send(data, to: client) }
     }
 
     private func accept(_ connection: NWConnection) {
         let key = ObjectIdentifier(connection)
-        connections[key] = connection
-        connection.stateUpdateHandler = { [weak self, weak connection] state in
-            guard let self, let connection else { return }
+        let client = Client(connection)
+        clients[key] = client
+        connection.stateUpdateHandler = { [weak self, weak client] state in
+            guard let self, let client, clients[key] === client else { return }
             switch state {
             case .ready:
-                send(Data(hello().utf8), to: connection)
-                log("WebSocket 用戶端連線：\(connection.endpoint)")
+                client.handshakeDeadline?.cancel()
+                client.handshakeDeadline = nil
+                send(Data(hello().utf8), to: client)
+                client.ready = true
+                log("WebSocket 用戶端連線：\(client.connection.endpoint)")
             case .failed, .cancelled:
                 disconnect(key)
             default:
                 break
             }
         }
+        let deadline = DispatchWorkItem { [weak self, weak client] in
+            guard let self, let client, clients[key] === client, !client.ready else { return }
+            log("WebSocket 握手逾時，已斷線：\(client.connection.endpoint)")
+            disconnect(key)
+        }
+        client.handshakeDeadline = deadline
+        queue.asyncAfter(deadline: .now() + handshakeTimeout, execute: deadline)
         connection.start(queue: queue)
         receive(on: connection)
     }
 
     private func disconnect(_ key: ObjectIdentifier) {
-        guard let connection = connections.removeValue(forKey: key) else { return }
+        guard let client = clients.removeValue(forKey: key) else { return }
+        client.handshakeDeadline?.cancel()
         requestPause(false, from: key)
-        connection.cancel()
+        client.connection.cancel()
     }
 
     private func requestPause(_ paused: Bool, from key: ObjectIdentifier) {
@@ -169,7 +206,7 @@ final class WebSocketHub: @unchecked Sendable {
         connection.receiveMessage { [weak self, weak connection] data, context, complete, error in
             guard let self, let connection else { return }
             let key = ObjectIdentifier(connection)
-            guard connections[key] != nil else { return }
+            guard clients[key]?.connection === connection else { return }
             let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
             if error != nil || metadata?.opcode == .close || (data == nil && context == nil) {
                 disconnect(key)
@@ -183,10 +220,19 @@ final class WebSocketHub: @unchecked Sendable {
         }
     }
 
-    private func send(_ data: Data, to connection: NWConnection) {
+    /// 待送數到達上限時斷線而不丟棄訊息：最後一個 `ended` 之後不會再有 frame，
+    /// 默默丟掉會讓用戶端卡住手指；斷線時用戶端會清除觸點。
+    private func send(_ data: Data, to client: Client) {
+        guard client.pending < maxPendingMessages else {
+            log("WebSocket 用戶端讀取太慢，已斷線：\(client.connection.endpoint)（待送 \(client.pending) 則）")
+            disconnect(ObjectIdentifier(client.connection))
+            return
+        }
+        client.pending += 1
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "mtk", metadata: [metadata])
-        connection.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+        client.connection.send(content: data, contentContext: context, isComplete: true,
+                               completion: .contentProcessed { [weak client] _ in client?.pending -= 1 })
     }
 }
 
