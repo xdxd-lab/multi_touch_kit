@@ -18,7 +18,7 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
     private var calibrationView: CalibrationView?
     private var source: TouchSource?
     private var signalSources: [DispatchSourceSignal] = []
-    private var mapping = ScreenMapping()
+    private let mapper = ScreenPointMapper()
     private var statusMessage = ""
 
     static func main() {
@@ -68,7 +68,7 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
                 guard let rotation = Int(text).flatMap(ScreenMapping.Rotation.init(rawValue:)) else {
                     args.fail("--rotate 需要 0、90、180 或 270（收到「\(text)」）")
                 }
-                mapping.rotation = rotation
+                mapper.mapping.rotation = rotation
             case "--simulate": simulate = true
             case "--stale-touch-timeout": configuration.staleTouchTimeout = args.staleTouchTimeout()
             case "--server":
@@ -239,7 +239,7 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
         let panel = source.connectedDevices.first
         if let match = DisplayLocator.resolve(selector, panel: panel) {
             print("顯示器：\(match.display)（\(match.note)）")
-            mapping.displayID = match.display.id
+            mapper.mapping.displayID = match.display.id
             if let s = NSScreen.screens.first(where: {
                 ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == match.display.id
             }) {
@@ -247,8 +247,10 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
             }
         } else {
             print("找不到符合 \(selector) 的顯示器，使用主螢幕")
-            mapping.displayID = CGMainDisplayID()
+            mapper.mapping.displayID = CGMainDisplayID()
         }
+
+        mapper.observeReconfiguration()
 
         let content: NSView = calibrationView ?? touchView
         content.frame = CGRect(origin: .zero, size: screen.frame.size)
@@ -260,7 +262,7 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(content)
         calibrationView?.toView = { [unowned self] x, y in
-            content.convert(window.convertPoint(fromScreen: mapping.cocoaPoint(x: x, y: y)), from: nil)
+            content.convert(window.convertPoint(fromScreen: mapper.cocoaPoint(x: x, y: y)), from: nil)
         }
         NSApp.activate(ignoringOtherApps: true)
         // 模擬來源在視窗建立後才開始，第一個 frame 才不會在沒有視窗時被丟掉
@@ -317,7 +319,7 @@ final class ViewerApp: NSObject, NSApplicationDelegate {
             return
         }
         let points = frame.touches.map { touch -> CGPoint in
-            let screenPoint = mapping.cocoaPoint(x: touch.x, y: touch.y)
+            let screenPoint = mapper.cocoaPoint(x: touch.x, y: touch.y)
             return touchView.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
         }
         touchView.apply(frame, points: points)
