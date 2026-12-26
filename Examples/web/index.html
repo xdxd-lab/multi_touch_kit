@@ -65,7 +65,8 @@
 // 直接乘上畫布尺寸就會出現系統性偏差（越遠離內容區與面板重疊的邊，偏得越多）。所以：
 //   1. 以 Fullscreen API 全螢幕時（按 F 或右上角按鈕），內容區就是整個螢幕：x × 寬、y × 高。
 //   2. 否則用 mtk-server hello 中觸控螢幕的位置（display.bounds，全域座標，單位為點＝CSS px）
-//      與視窗在螢幕上的位置，換算出觸點在內容區中的位置（與 Unity 的 KeyWindow 模式相同）。
+//      與視窗在螢幕上的位置，換算出觸點在內容區中的位置。Safari 的 screenY 是從視窗所在的螢幕頂端算起，
+//      不是全域座標，所以還要看視窗在不在觸控螢幕上（見 screenOrigin）。
 //   3. 沒有顯示器資訊（舊版 mtk-server）時退回 1. 的算法。
 // 按 D 顯示診斷資訊與校正十字（觸碰十字中心，圓點應落在十字上）。頁面縮放請維持 100%。
 const params = new URLSearchParams(location.search);
@@ -96,21 +97,52 @@ let debug = params.has("debug");
  * 面板正規化座標 → 內容區（viewport）的 CSS px。
  * @param {{x:number, y:number}} touch 0..1，原點在觸控面板左上
  * @param {{fullscreen:boolean, screenX:number, screenY:number, outerWidth:number, outerHeight:number,
- *          innerWidth:number, innerHeight:number}} win 視窗幾何（window 上的同名屬性）
+ *          innerWidth:number, innerHeight:number, globalY:boolean,
+ *          screen:{width:number, height:number, availLeft:number, availTop:number, availWidth:number, availHeight:number}}} win
+ *        視窗幾何（window 上的同名屬性；globalY 見 windowGeometry）
  * @param {number[]|null} bounds 觸控螢幕的 [x, y, 寬, 高]（全域座標，點）；null 時視為內容區即面板
- * @returns {{x:number, y:number, mode:string}}
+ * @returns {{x:number, y:number, mode:string}} mode 為 "other-screen" 時視窗不在觸控螢幕上，x、y 固定在內容區外
  */
 function mapTouch(touch, win, bounds) {
   if (win.fullscreen || !bounds) {
     return { x: touch.x * win.innerWidth, y: touch.y * win.innerHeight, mode: win.fullscreen ? "fullscreen" : "viewport" };
   }
+  const origin = screenOrigin(win, bounds);
+  if (origin === "other-screen") return { x: OUTSIDE, y: OUTSIDE, mode: "other-screen" };
   const v = viewportOnScreen(win);
-  const [bx, by, bw, bh] = bounds;
+  const [bx, , bw, bh] = bounds, by = origin === "panel" ? 0 : bounds[1];
   return { x: bx + touch.x * bw - v.left, y: by + touch.y * bh - v.top, mode: "window" };
 }
 
+/** 視窗不在觸控螢幕上時回傳的位置：一定在內容區外，且是有限的負數（可以照常比較、排序與繪製） */
+const OUTSIDE = -100000;
+
+/** 視窗所在的螢幕與觸控螢幕大小相同、左右位置也相同（X 在各瀏覽器都是全域座標） */
+function onPanelScreen(s, bounds) {
+  if (Math.abs(s.width - bounds[2]) > 1 || Math.abs(s.height - bounds[3]) > 1) return false;
+  if (s.availLeft === undefined) return true;
+  const inset = s.availLeft - bounds[0];   // Dock 在左側時大於 0
+  return inset >= -1 && inset <= s.width - s.availWidth + 1;
+}
+
 /**
- * 內容區左上角的全域座標。macOS 的視窗沒有左右與下方邊框，外框與內容區的高度差都是上方的標題列／工具列。
+ * 判斷 screenY 從哪裡算起。
+ * Safari 的 screenY、screen.availTop 從「視窗所在的螢幕」頂端算起，screenX、availLeft 則是全域座標
+ * （議題 #26，Safari 27.2 實測）；也有瀏覽器全部用全域座標。不看瀏覽器名稱，由回報的數值判斷：
+ * availTop 只要不可能是「螢幕頂端到可用區域」的距離，就是全域座標。
+ * @returns {string} "global"：全域座標；"panel"：從觸控螢幕頂端算起；"other-screen"：從另一台螢幕算起，
+ *   而網頁無法得知那台螢幕的全域 Y，只能確定視窗不在觸控螢幕上
+ */
+function screenOrigin(win, bounds) {
+  const s = win.screen;
+  if (win.globalY || !s || s.availTop === undefined) return "global";
+  if (s.availTop < -1 || s.availTop > s.height - s.availHeight + 1) return "global";
+  return onPanelScreen(s, bounds) ? "panel" : "other-screen";
+}
+
+/**
+ * 內容區左上角的位置，座標原點與瀏覽器的 screenX／screenY 相同（Y 不一定是全域座標，見 screenOrigin）。
+ * macOS 的視窗沒有左右與下方邊框，外框與內容區的高度差都是上方的標題列／工具列。
  * 開發者工具停靠在側邊或下方、或頁面縮放不是 100% 時這個假設不成立（見 geometryWarning）。
  */
 function viewportOnScreen(win) {
@@ -118,10 +150,13 @@ function viewportOnScreen(win) {
 }
 
 /** 換算可能不準的情況；沒有問題時回傳空字串 */
-function geometryWarning(win, bounds, screenSize) {
+function geometryWarning(win, bounds) {
   if (!bounds) return "mtk-server 沒有提供觸控螢幕位置（舊版？），假設內容區就是整片面板";
-  if (win.fullscreen && (Math.abs(screenSize.width - bounds[2]) > 1 || Math.abs(screenSize.height - bounds[3]) > 1)) {
-    return `全螢幕所在的螢幕（${screenSize.width}x${screenSize.height}）與觸控螢幕（${bounds[2]}x${bounds[3]}）大小不同：請把視窗移到觸控螢幕再全螢幕`;
+  if (win.fullscreen && !onPanelScreen(win.screen, bounds)) {
+    return `全螢幕所在的螢幕（${win.screen.width}x${win.screen.height}）不是觸控螢幕（${bounds[2]}x${bounds[3]}）：請把視窗移到觸控螢幕再全螢幕`;
+  }
+  if (!win.fullscreen && screenOrigin(win, bounds) === "other-screen") {
+    return "視窗不在觸控螢幕上，觸點不會顯示：請把視窗移到觸控螢幕";
   }
   if (!win.fullscreen && Math.abs(win.outerWidth - win.innerWidth) > 2) {
     return "視窗寬度與內容區寬度不同（頁面縮放不是 100%，或開發者工具停靠在側邊），位置可能有偏差";
@@ -134,7 +169,9 @@ function geometryWarning(win, bounds, screenSize) {
 function windowGeometry() {
   return {
     fullscreen: !!(document.fullscreenElement || document.webkitFullscreenElement),
-    screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight,
+    screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight, screen,
+    // Chromium 系列與 Firefox 才有的介面。假設這些瀏覽器的 screenY 是全域座標（未實測），沿用直接相減的算法
+    globalY: "getScreenDetails" in globalThis || "mozInnerScreenY" in globalThis,
   };
 }
 
@@ -238,7 +275,7 @@ function draw(now) {
   {
     let text = connected ? `已連線 ${url}` : `連線中斷，2 秒後重試（${url}）`;
     if (connected) text += `\n裝置：${names}\n觸點 ${touches.size}　最多 ${maxTouches}　按下 ${taps}`;
-    const warning = geometryWarning(win, bounds, screen);
+    const warning = geometryWarning(win, bounds);
     if (warning) text += `\n⚠ ${warning}`;
     if (debug) {
       const v = viewportOnScreen(win);
@@ -247,7 +284,8 @@ function draw(now) {
         + `\n觸控校正：${calibrated ? "已套用" : "未校正（mtk-viewer --calibrate 可建立）"}`
         + `\n觸控螢幕 bounds：${bounds ? bounds.join(", ") : "無"}`
         + `\n視窗 screenX/Y：${win.screenX}, ${win.screenY}　outer：${win.outerWidth}x${win.outerHeight}　inner：${win.innerWidth}x${win.innerHeight}`
-        + `\n內容區左上：${v.left}, ${v.top}　screen：${screen.width}x${screen.height}　devicePixelRatio：${devicePixelRatio}`;
+        + `\n內容區左上：${v.left}, ${v.top}　screenY 起點：${bounds ? screenOrigin(win, bounds) : "無法判斷"}`
+        + `\nscreen：${screen.width}x${screen.height}　avail：${screen.availLeft}, ${screen.availTop} ${screen.availWidth}x${screen.availHeight}　devicePixelRatio：${devicePixelRatio}`;
       const first = touches.values().next().value;
       if (first) text += `\n第一個觸點：x=${first.x.toFixed(4)} y=${first.y.toFixed(4)}`;
     }

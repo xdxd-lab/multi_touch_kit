@@ -25,7 +25,7 @@ URLSearchParams.prototype.has = function () { return false; };
 var devicePixelRatio = 1;
 // Safari 綠色按鈕全螢幕、工具列 52 點，觸控螢幕在主螢幕右側
 var screenX = 1920, screenY = 0, outerWidth = 1920, outerHeight = 1080, innerWidth = 1920, innerHeight = 1028;
-var screen = { width: 1920, height: 1080 };
+var screen = { width: 1920, height: 1080, availLeft: 1920, availTop: 30, availWidth: 1920, availHeight: 1050 };
 var performance = { now: () => 0 };
 function addEventListener() {}
 function requestAnimationFrame(callback) { rafCallbacks.push(callback); }

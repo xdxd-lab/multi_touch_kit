@@ -20,6 +20,20 @@ render();
 const moved = arcs.find((a) => a.r === 45);
 check("display 更新後：x = 0.25 × 1920", moved && Math.abs(moved.x - 480) < 1e-9, moved && `x=${moved.x}`);
 check("display 更新後：y = 540 − 工具列 52", moved && Math.abs(moved.y - 488) < 1e-9, moved && `y=${moved.y}`);
+// 排列改變：觸控螢幕移到主螢幕左下方（y 不是 0）。Safari 的 screenY 仍從所在螢幕頂端算起，位置不變
+screenX = -1920; screen.availLeft = -1920;
+send({ type: "display", display: { id: 2, bounds: [-1920, 1607, 1920, 1080] } });
+render();
+const rearranged = arcs.find((a) => a.r === 45);
+check("排列改變後：觸點位置不變", rearranged && Math.abs(rearranged.x - 480) < 1e-9 && Math.abs(rearranged.y - 488) < 1e-9, rearranged && `(${rearranged.x}, ${rearranged.y})`);
+// 視窗搬到 X 範圍相同的超長螢幕：畫面內沒有圓點，並顯示警告
+screen.height = 2160; screen.availHeight = 2130;
+render();
+check("視窗在超長螢幕：觸點不在畫面內", arcs.filter((a) => a.r === 45).every((a) => a.x + a.r < 0 && a.y + a.r < 0));
+check("視窗在超長螢幕：顯示警告", hudText.includes("視窗不在觸控螢幕上"));
+screen.height = 1080; screen.availHeight = 1050;
+render();
+check("搬回觸控螢幕：警告消失", !hudText.includes("⚠"));
 send({ type: "display", display: null });
 render();
 check("display 為 null：退回內容區＝面板並警告", hudText.includes("沒有提供觸控螢幕位置"));
