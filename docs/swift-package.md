@@ -183,4 +183,20 @@ try source.start()
 
 - 獨占 HID 裝置可能需要「輸入監控」權限；`IOHIDDeviceOpen` 回傳 `0xe00002e2`（not permitted）時請到系統設定授權執行的 App。
 - 授權綁定的是程式的簽章身分：ad-hoc 簽章的程式每次建置都不同，需要重新授權；以固定的憑證簽章（Developer ID，或本機用的自簽憑證，見 [server-protocol.md 授權與簽章](server-protocol.md#授權與簽章)）時，更新後授權仍有效。
-- App Sandbox 下的行為尚未驗證，建議先以非沙盒 App 發布。
+- App Sandbox 需要額外的 entitlement，見下節。
+
+### App Sandbox
+
+開啟 App Sandbox（`com.apple.security.app-sandbox`）後，依用途加上 entitlement：
+
+| 用途 | 需要 |
+|---|---|
+| `SimulatedTouchSource`、讀取裝置清單與描述元 | 不需要 |
+| `MultiTouchManager` 開啟觸控螢幕 | `com.apple.security.device.hid` 或 `com.apple.security.device.usb`，擇一 |
+| 連線到 `mtk-server` 的 WebSocket | `com.apple.security.network.client` |
+| 接收 `mtk-server` 的 UDP | `com.apple.security.network.server` |
+
+- 缺少裝置 entitlement 時，`start()` 仍會成功，但 `connectedDevices` 是空的，log 出現「無法開啟 …：0xe00002e2」。這個代碼與缺少「輸入監控」授權時相同，沙盒 App 請先檢查 entitlement。
+- **讀不到使用者的觸控校正，也不會有提示**：沙盒內的 `TouchCalibrationStore.defaultURL` 指向 App 自己的 container，不是 `mtk-viewer --calibrate` 存檔的位置，預設的 `.stored` 等於沒有校正。請由 App 自行取得校正並以 `config.calibration = .custom(…)` 指定，或改接 `mtk-server`（送出的座標已校正）。
+
+以上於 2026-12-26 在 macOS 27.2、Apple M4 Max 以 ad-hoc 簽章的最小 App 逐項比對 entitlement。當時觸控螢幕由 `mtk-server` 獨占，有裝置 entitlement 的 App 得到「已被獨占」（`0xe00002c5`），表示已通過沙盒檢查。**沒有驗證**：沙盒 App 獨占面板並實際收到觸控、一併獨占滑鼠相容介面、Developer ID 或 App Store 發布。
