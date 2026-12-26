@@ -65,6 +65,8 @@ public struct ScreenMapping: Sendable {
     }
 
     /// 全域 Quartz 座標（點，原點在主螢幕左上、y 向下），可直接用於 CGEvent
+    ///
+    /// 每次呼叫都會向 WindowServer 查詢顯示器並同步等待回覆（可能達數毫秒），不要在觸控佇列上逐點呼叫。
     public func globalPoint(x: Double, y: Double) -> CGPoint {
         let (u, v) = orient(x: x, y: y)
         let b = CGDisplayBounds(displayID)
@@ -72,6 +74,8 @@ public struct ScreenMapping: Sendable {
     }
 
     /// 全域 Cocoa 座標（點，原點在主螢幕左下、y 向上），可用於 NSWindow／NSScreen
+    ///
+    /// 每次呼叫都會向 WindowServer 查詢顯示器並同步等待回覆（可能達數毫秒），不要在觸控佇列上逐點呼叫。
     public func cocoaPoint(x: Double, y: Double) -> CGPoint {
         let p = globalPoint(x: x, y: y)
         return CGPoint(x: p.x, y: CGDisplayBounds(CGMainDisplayID()).height - p.y)
