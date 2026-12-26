@@ -254,7 +254,15 @@ Python WebSocket 範例送出升級請求並讀取回應標頭的總期限為 5 
 
 以 Fullscreen API 全螢幕時不需要判斷，仍以內容區等於整片面板換算；全螢幕所在的螢幕不是觸控螢幕時會顯示警告。
 
-尚未驗證：修正後的 Safari 實機操作，以及 Chrome、Firefox 的 `screenY`（假設是全域座標）。`getScreenDetails` 只在安全環境（HTTPS、localhost 等）提供；以一般 HTTP 從區域網路開啟時，改由表中其餘的數值條件判斷。
+實機驗證（2026-12-26，macOS 27.2、Safari 27.2、MF156LR，三台螢幕，頁面由本機網頁伺服器開啟）：使用者在面板上操作修正後的範例，下列項目都正確，沒有回報失敗測次；為目視確認，未記錄點擊次數與誤差數值。
+
+- 視窗在觸控螢幕的兩個位置：圓點在手指下。
+- 視窗搬到超長螢幕（X 起點、寬度與觸控螢幕相同）與主螢幕：不出現圓點，並顯示警告；搬回觸控螢幕後恢復正常。
+- 在觸控螢幕上以綠色按鈕全螢幕、按 F 全螢幕：圓點在手指下。
+
+尚未驗證：Chrome、Firefox 的 `screenY`（假設是全域座標）、其他 Safari 與 macOS 版本、其他面板，以及上述無法分辨的情況。
+
+`getScreenDetails` 只在安全環境（HTTPS、localhost 等）提供；以一般 HTTP 從區域網路開啟時，改由表中其餘的數值條件判斷。
 
 換算邏輯的測試：`scripts/test-web-example.sh`（以 macOS 內建、Safari 所用的 JavaScriptCore 執行）。
 
