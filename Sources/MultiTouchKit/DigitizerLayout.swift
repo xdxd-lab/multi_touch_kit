@@ -21,7 +21,7 @@ struct RawContact: Sendable, Equatable {
 struct ParsedTouchReport: Sendable {
     var contactCount: Int?
     var scanTime: UInt32?
-    /// 所有槽位（含未使用的），由 FrameAssembler 依 contactCount 取用
+    /// 本份報告可供 FrameAssembler 取用的槽位，依原始順序排列
     var slots: [RawContact]
 }
 
@@ -100,9 +100,13 @@ struct DigitizerLayout: Sendable {
 
     /// `payload` 不含 report ID
     func parse(_ payload: UnsafeBufferPointer<UInt8>) -> ParsedTouchReport {
+        let count = contactCount.map { Int($0.value(in: payload)) }
+        // 正數只取本份報告的有效前綴。零可能是 hybrid 續報，沒有計數時則須逐槽檢查 tip。
+        let slotCount = if let count, count > 0 { min(count, slots.count) } else { slots.count }
         var contacts: [RawContact] = []
-        contacts.reserveCapacity(slots.count)
-        for (index, slot) in slots.enumerated() {
+        contacts.reserveCapacity(slotCount)
+        for index in 0..<slotCount {
+            let slot = slots[index]
             let rawX = slot.x.value(in: payload)
             let rawY = slot.y.value(in: payload)
             let inRange = slot.inRange.map { $0.value(in: payload) != 0 }
@@ -120,7 +124,7 @@ struct DigitizerLayout: Sendable {
                 confidence: slot.confidence.map { $0.value(in: payload) != 0 }))
         }
         return ParsedTouchReport(
-            contactCount: contactCount.map { Int($0.value(in: payload)) },
+            contactCount: count,
             scanTime: scanTime.map { UInt32(truncatingIfNeeded: $0.value(in: payload)) },
             slots: contacts)
     }
