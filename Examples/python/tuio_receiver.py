@@ -13,6 +13,11 @@ MAX_BUNDLE_DEPTH = 16
 BUNDLE_HEADER = b"#bundle\0"
 CURSOR_ADDRESS = "/tuio/2Dcur"
 
+# 每個更新的觸點都有一筆 set。連同 OSC 字串的終止與補齊位元組一起比對。
+SET_PREFIX = CURSOR_ADDRESS.encode("ascii") + b"\0,sifffff\0\0\0\0set\0"
+SET_VALUES = struct.Struct(">ifffff")
+SET_SIZE = len(SET_PREFIX) + SET_VALUES.size
+
 
 class OSCDecodeError(ValueError):
     """The datagram is malformed or outside the supported OSC subset."""
@@ -63,7 +68,12 @@ def osc_packet(data):
 
     def read(offset, limit, depth):
         if not data.startswith(BUNDLE_HEADER, offset, limit):
-            messages.append(osc_message(data, offset, limit))
+            # 元素邊界已對齊。只有格式與長度完全吻合時才一次解出所有數值。
+            if limit - offset == SET_SIZE and data.startswith(SET_PREFIX, offset, limit):
+                values = SET_VALUES.unpack_from(data, offset + len(SET_PREFIX))
+                messages.append((CURSOR_ADDRESS, ["set", *values]))
+            else:
+                messages.append(osc_message(data, offset, limit))
             return
         if depth >= MAX_BUNDLE_DEPTH or limit - offset < 16:
             raise OSCDecodeError("invalid OSC bundle header or nesting depth")

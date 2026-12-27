@@ -44,6 +44,22 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(commands, ["source", "alive", "set", "fseq"])
         self.assertEqual(receiver.osc_packet(SET)[0][1], ["set", 12, .25, .75, 0, 0, 0])
 
+    def test_set_fields_and_element_boundaries(self):
+        values = (-2147483648, .125, .875, -2.5, 3.25, -.5)
+        second = cursor(b",sifffff", string(b"set") + struct.pack(">ifffff", *values))
+        messages = receiver.osc_packet(bundle(SET, bundle(second), FSEQ))
+        self.assertEqual(messages[1], ("/tuio/2Dcur", ["set", *values]))
+        self.assertEqual(messages[2][1], ["fseq", 1])
+        for invalid, error in ((SET[:-4], "truncated"), (SET + bytes(4), "trailing"),
+                               (SET.replace(b",sifffff\0\0", b",sifffff\0X"), "padding")):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(receiver.OSCDecodeError, error):
+                    receiver.osc_packet(bundle(invalid, SET))
+
+    def test_same_size_non_set_messages(self):
+        for packet in (SET.replace(b"set", b"alt"), SET.replace(b"2Dcur", b"other")):
+            self.assertEqual(receiver.osc_packet(packet), [receiver.osc_message(packet, 0, len(packet))])
+
     def test_truncation(self):
         for data in (VALID[:15], VALID[:18], VALID[:-1], SET[:-1]):
             with self.subTest(length=len(data)):
