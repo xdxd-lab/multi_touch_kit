@@ -21,7 +21,7 @@ Sculptor（雕塑家）MF156LR 可攜式螢幕的 macOS 10 點觸控驅動程式
 
 macOS 限制：App 拿不到觸控螢幕觸點，觸控板觸點也無法偽造。因此一般 App 只能透過「手勢合成」使用多點；10 個獨立觸點只能透過本專案的 API／網路協定取得。
 
-## 3. 實機量測（ilitek-probe，原始資料 `~/ilitek-probe.csv`）
+## 3. 實機量測（ilitek-probe，原始資料 [`hardware/mf156lr-probe.csv`](hardware/mf156lr-probe.csv)）
 
 | 項目 | 結果 |
 |---|---|
