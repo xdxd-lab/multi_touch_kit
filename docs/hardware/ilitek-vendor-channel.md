@@ -6,7 +6,7 @@
 
 - `ioreg`（`IOUSBHostInterface` 節點上的 `ReportDescriptor` 與 `Max*ReportSize`）
 - `docs/hardware/mf156lr-raw.txt`
-- `~/ilitek-probe.csv`
+- `docs/hardware/mf156lr-probe.csv`
 - 下文列出的公開資料
 
 結論先講：
@@ -46,7 +46,7 @@
 - **X**：邏輯範圍 0–9600，物理範圍 0–3093 × 10⁻² cm（30.93 cm）。
 - **Y**：邏輯範圍 0–9600，物理範圍 0–1739 × 10⁻² cm（17.39 cm）。
 - **Scan Time**：32 bit，沒有標示單位。實測每個 report 增加 80，間隔約 8 ms，與 Windows 慣例的 100 µs 單位一致。
-- `~/ilitek-probe.csv` 共 2,900 筆，全部是 report 4。這份資料只有觸控輸入，沒有 vendor 流量。
+- `docs/hardware/mf156lr-probe.csv` 共 2,900 筆，全部是 report 4。這份資料只有觸控輸入，沒有 vendor 流量。
 
 ### 與 ILITEK 官方參考描述子的對照
 
