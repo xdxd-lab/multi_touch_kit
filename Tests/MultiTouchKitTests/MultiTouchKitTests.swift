@@ -36,6 +36,7 @@ import Testing
         let one = Fixtures.bytes(Fixtures.oneFingerReport)
         let parsed = one.withUnsafeBufferPointer { layout.parse(UnsafeBufferPointer(rebasing: $0.dropFirst())) }
         #expect(parsed.contactCount == 1)
+        #expect(parsed.slots.count == 1)
         #expect(parsed.scanTime == 0x0004_0470)
         #expect(parsed.slots[0] .contactID == 0)
         #expect(parsed.slots[0].tip)
@@ -50,6 +51,42 @@ import Testing
         #expect(parsed2.slots[1].tip)
         #expect(parsed2.slots[1].rawX == 0x1318)
         #expect(parsed2.slots[1].rawY == 0x1AF5)
+    }
+
+    @Test func parsesHybridContinuationAndMissingCount() throws {
+        var layout = try #require(DigitizerLayout(descriptor: descriptor))
+        let count = try #require(layout.contactCount)
+        var payload = Array(Fixtures.bytes(Fixtures.twoFingerReport).dropFirst())
+        var assembler = FrameAssembler()
+
+        // 第一份放不下的兩個觸點由計數為零的下一份補足。
+        count.write(12, into: &payload)
+        let first = payload.withUnsafeBufferPointer { layout.parse($0) }
+        #expect(first.contactCount == 12)
+        #expect(first.slots.count == 10)
+        let partial = assembler.add(first, timestamp: 1)
+        #expect(partial == nil)
+        count.write(0, into: &payload)
+        layout.slots[0].contactID?.write(10, into: &payload)
+        layout.slots[1].contactID?.write(11, into: &payload)
+        let continuation = payload.withUnsafeBufferPointer { layout.parse($0) }
+        let completedResult = assembler.add(continuation, timestamp: 2)
+        let completed = try #require(completedResult)
+        #expect(completed.timestamp == 1)
+        #expect(completed.contacts.count == 12)
+        #expect(completed.contacts.suffix(2).map(\.contactID) == [10, 11])
+        let emptyResult = assembler.add(continuation, timestamp: 3)
+        let empty = try #require(emptyResult)
+        #expect(empty.contacts.isEmpty)
+
+        // 沒有計數欄位時，最後一槽也可能有觸點。
+        layout.contactCount = nil
+        layout.slots[9].tip?.write(1, into: &payload)
+        layout.slots[9].contactID?.write(9, into: &payload)
+        let uncounted = payload.withUnsafeBufferPointer { layout.parse($0) }
+        let frameResult = assembler.add(uncounted, timestamp: 4)
+        let frame = try #require(frameResult)
+        #expect(frame.contacts.map(\.contactID) == [10, 11, 9])
     }
 
     @Test func fieldWriteReadRoundTrip() throws {
